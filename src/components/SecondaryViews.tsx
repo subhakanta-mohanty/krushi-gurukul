@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { computeProbeReadings, FARM_MODEL_PRESETS } from '../data/agronomyData';
 import {
   CULTIVATION_PLANS,
@@ -32,6 +32,7 @@ export function DataAndSoilGuideView({
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const activeProfile = SOIL_PROFILES[simState.soilType];
   const isNft = simState.modelId === 'hydroponic-nft';
+  const isOpenField = simState.modelId === 'open-furrow';
   const probes = computeProbeReadings(physics, simState);
   const soilRows = Object.values(SOIL_PROFILES);
 
@@ -72,7 +73,8 @@ export function DataAndSoilGuideView({
       ? Math.min(cPts.length - 1, Math.max(0, hoverIdx))
       : null;
   const activeHoverPt = clampedHoverIdx !== null ? cPts[clampedHoverIdx] : null;
-  const condensationRisk = physics.climate.rhPct >= 86 || physics.climate.vpdKpa < 0.45;
+  const condensationRisk =
+    !isOpenField && (physics.climate.rhPct >= 86 || physics.climate.vpdKpa < 0.45);
   const highVpdStress = physics.climate.vpdKpa > 1.5;
 
   return (
@@ -140,7 +142,9 @@ export function DataAndSoilGuideView({
             {physics.solarKw} / {physics.powerDrawKw} kW
           </span>
           <span className="font-mono text-mono-sm text-light-on-surface-variant">
-            Cistern {physics.cisternLevelPct}% (+{physics.rainHarvestLiters} L rain)
+            {isOpenField
+              ? `Supply Tank ${physics.cisternLevelPct}%`
+              : `Cistern ${physics.cisternLevelPct}% (+${physics.rainHarvestLiters} L rain)`}
           </span>
         </article>
 
@@ -273,7 +277,7 @@ export function DataAndSoilGuideView({
               <h2 className="font-title text-title-md text-light-on-surface">
                 Climate Trend
               </h2>
-              {(condensationRisk || physics.climate.condensationGhr >= 6) && (
+              {!isOpenField && (condensationRisk || physics.climate.condensationGhr >= 6) && (
                 <span className="font-label text-label-sm text-light-secondary">
                   Action: Open Vent &amp; Fans ({physics.climate.condensationGhr} g/h condensation · {physics.climate.rhPct}% RH)
                 </span>
@@ -414,7 +418,10 @@ export function DataAndSoilGuideView({
             )}
           </svg>
           <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-mono-sm text-light-on-surface-variant tabular-nums pt-2 border-t border-light-outline-variant">
-            <span>— Inside °C · -- Outside °C · — VPD kPa · Pad→Fan {physics.climate.padSideTempC}–{physics.climate.fanSideTempC}°C</span>
+            <span>
+              — Inside °C · -- Outside °C · — VPD kPa
+              {isOpenField ? '' : ` · Pad→Fan ${physics.climate.padSideTempC}–${physics.climate.fanSideTempC}°C`}
+            </span>
             <span>Ideal 0.7–1.2 kPa · Wind {physics.climate.windMs} m/s · CO₂ {physics.climate.co2Ppm} ppm</span>
           </div>
         </div>
@@ -639,6 +646,10 @@ export function CultivationPlanView({
   const calendar = CULTIVATION_PLANS[simState.modelId];
   const [viewedStageId, setViewedStageId] = useState<string>(physics.cropStage);
   const [showAllStages, setShowAllStages] = useState(false);
+
+  useEffect(() => {
+    setViewedStageId(physics.cropStage);
+  }, [simState.modelId, physics.cropStage]);
 
   const selectedStage =
     calendar.stages.find((s) => s.id === viewedStageId) ??

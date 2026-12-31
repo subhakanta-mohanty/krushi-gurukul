@@ -439,3 +439,108 @@ export function getScientificDiagnosis(
         : `Solar ${physics.climate.solarElevationDeg}°`;
   return `Day ${Math.round(physics.daysAfterTransplant)} (${activeStage.name} · ${climateNote}, ${params.weatherId}): DLI ${physics.climate.dliMolSqM} mol/m²d, ${physics.gddAccum} GDD, Photosynthesis ${physics.photosynthesisUmol} µmol/m²s, VPD ${physics.climate.vpdKpa} kPa (${vpdDiag.label}), Root O₂ ${physics.rootOxygenPct}%, Ca ${physics.calciumStatus}. ${ecDriftNote} Yield est. ${physics.biomassKgSqM} kg/m²${plantNote}${probeNote}.`;
 }
+
+export interface LiveActionAlert {
+  text: string;
+  tone: 'accent' | 'secondary' | 'neutral';
+}
+
+export function getLiveActionAlert(
+  physics: PhysicsSnapshot,
+  simState: SimulationState,
+): LiveActionAlert {
+  const isNft = simState.modelId === 'hydroponic-nft';
+  const isOpenField = simState.modelId === 'open-furrow';
+  const profile = SOIL_PROFILES[simState.soilType];
+
+  if (simState.fertigationMode === 'flush') {
+    return {
+      text: isNft
+        ? `Salt flush active (0.35 dS/m) — lowering channel EC (${physics.ecDsM} dS/m).`
+        : `Salt flush active (0.35 dS/m) — leaching excess salts (${physics.topsoilEc}→${physics.loamEc} dS/m).`,
+      tone: 'neutral',
+    };
+  }
+  if (physics.healthState === 'DRY STRESS') {
+    return {
+      text: isNft
+        ? `Action: Root mat moisture low (${physics.loamVwc}%) — set Nutrient Pump to On or Auto.`
+        : `Action: Moisture low (${physics.loamVwc}% vs ${profile.pwpPct}% min) — set Watering to On or Auto now.`,
+      tone: 'accent',
+    };
+  }
+  if (physics.rootOxygenPct < 55) {
+    return {
+      text: `Action: Low root O₂ (${physics.rootOxygenPct}%) — pause watering so pore air recovers.`,
+      tone: 'accent',
+    };
+  }
+  if (physics.calciumStatus === 'High Salt') {
+    return {
+      text: `Action: High root EC (${physics.ecDsM} dS/m) — switch Fertigation to Flush to protect roots.`,
+      tone: 'accent',
+    };
+  }
+  if (!isNft && (physics.healthState === 'OVER-SATURATED' || physics.drainageMmHr > 0.6)) {
+    return {
+      text: `Action: Draining ${physics.drainageMmHr} mm/h (${physics.leachedNitrateG}g N lost) — enable Auto or Pulse 10/20m.`,
+      tone: 'secondary',
+    };
+  }
+  if (physics.calciumStatus === 'Low Ca Flow') {
+    return {
+      text: `Action: Low Ca uptake (VPD ${physics.climate.vpdKpa} kPa) — boost airflow to prevent tipburn or rot.`,
+      tone: 'secondary',
+    };
+  }
+  if (
+    !isOpenField &&
+    physics.climate.co2DosingActive &&
+    (physics.climate.ventOpen || physics.climate.fansActive)
+  ) {
+    return {
+      text: `Action: CO₂ dosing with vents/fans open (${physics.climate.co2Ppm} ppm) — close vents or switch to Auto.`,
+      tone: 'secondary',
+    };
+  }
+  if (physics.climate.vpdKpa > 1.5) {
+    return {
+      text: isOpenField
+        ? `Action: Air dry (${physics.climate.vpdKpa} kPa VPD) — ensure steady drip moisture.`
+        : `Action: Air too dry (${physics.climate.vpdKpa} kPa VPD) — open Shade, Fans, or Mist under Time & Climate.`,
+      tone: 'secondary',
+    };
+  }
+  if (
+    !isOpenField &&
+    (physics.climate.condensationGhr >= 6 ||
+      physics.climate.rhPct >= 86 ||
+      physics.climate.vpdKpa < 0.45)
+  ) {
+    return {
+      text: `Action: Glazing condensation (${physics.climate.condensationGhr} g/h · ${physics.climate.rhPct}% RH) — open Vent, Fans, or HAF.`,
+      tone: 'secondary',
+    };
+  }
+  if (physics.pulsePhase === 'pulse-soak') {
+    return {
+      text: isNft
+        ? `Pulse soak rest (${physics.loamVwc}%) — resuming next 10m cycle.`
+        : `Pulse soak (${physics.loamVwc}%) — capillary spread active before next 10m pulse.`,
+      tone: 'neutral',
+    };
+  }
+  if (simState.dripMode === 'auto') {
+    return {
+      text: physics.irrigationActive
+        ? `Auto ${isNft ? 'pumping' : 'irrigating'} (${physics.loamVwc}%) toward ${isNft ? '42.5' : profile.fcPct}% ideal.`
+        : `Auto standby at ${physics.loamVwc}% (trigger ${physics.autoTriggerVwc}%) — O₂ ${physics.rootOxygenPct}%.`,
+      tone: 'neutral',
+    };
+  }
+  return {
+    text: `Nominal (${physics.loamVwc}% VWC · Photo ${physics.photosynthesisUmol} µmol/m²s · CO₂ ${physics.climate.co2Ppm} ppm) — click any plant or sensor.`,
+    tone: 'neutral',
+  };
+}
+

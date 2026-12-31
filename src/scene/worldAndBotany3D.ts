@@ -745,43 +745,348 @@ export function buildFluxArrowsRig(
 }
 
 /**
- * Generates realistic multi-branched irregular shelterbelt windbreak trees (no geometric spheres)
- * packed into two InstancedMeshes (wood trunks/limbs + layered organic leaf boughs).
+ * Generates a high-detail transparent leaf-spray CanvasTexture (twig + veined leaflets)
+ * for realistic alphaTest tree canopies, shrubs, and herbaceous cover crops.
+ */
+export function createLeafSprayTexture(
+  disposables: Array<{ dispose: () => void }>,
+  anisotropy = 4,
+): THREE.CanvasTexture {
+  const size = 256;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  // Subtle woody central twig & sub-stems
+  ctx.strokeStyle = '#3f2e1f';
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 4.5;
+  ctx.beginPath();
+  ctx.moveTo(size * 0.5, size * 0.96);
+  ctx.quadraticCurveTo(size * 0.48, size * 0.55, size * 0.51, size * 0.14);
+  ctx.stroke();
+
+  const drawLeaflet = (
+    cx: number,
+    cy: number,
+    angle: number,
+    len: number,
+    wid: number,
+    hueShift: number,
+    lightPct: number,
+  ) => {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(angle);
+
+    // Leaf body silhouette (pointed ovate shape)
+    const grad = ctx.createLinearGradient(0, 0, 0, -len);
+    const h = 92 + hueShift;
+    grad.addColorStop(0, `hsl(${h - 6}, 38%, ${Math.max(16, lightPct - 10)}%)`);
+    grad.addColorStop(0.55, `hsl(${h}, 42%, ${lightPct}%)`);
+    grad.addColorStop(1, `hsl(${h + 10}, 48%, ${Math.min(62, lightPct + 11)}%)`);
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.bezierCurveTo(-wid, -len * 0.25, -wid * 0.92, -len * 0.72, 0, -len);
+    ctx.bezierCurveTo(wid * 0.92, -len * 0.72, wid, -len * 0.25, 0, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle dark serrated contour edge
+    ctx.strokeStyle = `hsla(${h - 8}, 32%, ${Math.max(12, lightPct - 16)}%, 0.55)`;
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+
+    // Midrib + fine lateral veins
+    ctx.strokeStyle = `hsla(${h + 12}, 42%, ${Math.min(72, lightPct + 20)}%, 0.58)`;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(0, -1);
+    ctx.lineTo(0, -len * 0.9);
+    ctx.stroke();
+
+    ctx.lineWidth = 0.8;
+    for (let v = 1; v <= 4; v++) {
+      const vy = -len * (0.18 + v * 0.16);
+      const vw = wid * (0.62 - v * 0.08);
+      ctx.beginPath();
+      ctx.moveTo(0, vy);
+      ctx.lineTo(-vw, vy - len * 0.08);
+      ctx.moveTo(0, vy);
+      ctx.lineTo(vw, vy - len * 0.08);
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+
+  // Seeded organic cluster of 22 overlapping leaflets
+  let seed = 7331;
+  const rnd = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+  const nodes: Array<[number, number, number, number, number]> = [
+    [0.5, 0.82, -1.05, 62, 24],
+    [0.5, 0.82, 1.02, 60, 23],
+    [0.5, 0.72, -0.78, 72, 27],
+    [0.5, 0.72, 0.8, 70, 26],
+    [0.49, 0.62, -1.25, 58, 22],
+    [0.51, 0.62, 1.2, 56, 22],
+    [0.49, 0.54, -0.62, 74, 28],
+    [0.51, 0.54, 0.64, 72, 27],
+    [0.5, 0.44, -0.92, 68, 26],
+    [0.5, 0.44, 0.88, 66, 25],
+    [0.5, 0.36, -0.45, 66, 24],
+    [0.5, 0.36, 0.46, 65, 24],
+    [0.5, 0.28, -0.72, 54, 21],
+    [0.5, 0.28, 0.74, 54, 21],
+    [0.51, 0.22, -0.22, 52, 20],
+    [0.51, 0.22, 0.22, 50, 20],
+    [0.51, 0.16, 0.02, 54, 21],
+  ];
+  // Outer back-layer darker leaves
+  for (const [nx, ny, ang, len, wid] of nodes) {
+    const jx = (rnd() - 0.5) * 18;
+    const jy = (rnd() - 0.5) * 14;
+    drawLeaflet(
+      size * nx + jx,
+      size * ny + jy,
+      ang + (rnd() - 0.5) * 0.22,
+      len * (0.85 + rnd() * 0.25),
+      wid * (0.85 + rnd() * 0.2),
+      (rnd() - 0.5) * 14,
+      30 + rnd() * 11,
+    );
+  }
+  // Inner foreground sunlit leaflets for layered depth
+  for (let i = 0; i < 6; i++) {
+    drawLeaflet(
+      size * (0.4 + rnd() * 0.2),
+      size * (0.3 + rnd() * 0.42),
+      (rnd() - 0.5) * 1.4,
+      44 + rnd() * 20,
+      17 + rnd() * 8,
+      4 + rnd() * 10,
+      40 + rnd() * 12,
+    );
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
+  disposables.push(tex);
+  return tex;
+}
+
+/**
+ * Generates a delicate feathery pinnate marigold leaf CanvasTexture (alpha-cutout).
+ */
+export function createMarigoldLeafTexture(
+  disposables: Array<{ dispose: () => void }>,
+  anisotropy = 4,
+): THREE.CanvasTexture {
+  const size = 256;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  // Central rachis stem
+  ctx.strokeStyle = '#365314';
+  ctx.lineWidth = 4;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(size * 0.5, size * 0.98);
+  ctx.lineTo(size * 0.5, size * 0.08);
+  ctx.stroke();
+
+  // Opposite paired serrated lance-shaped leaflets (authentic Tagetes foliage)
+  const pairs = 6;
+  for (let p = 0; p < pairs; p++) {
+    const t = p / (pairs - 1);
+    const y = size * (0.86 - t * 0.7);
+    const span = (1 - Math.abs(t - 0.42) * 0.95) * 68 + 20;
+    const wid = (1 - t * 0.35) * 16 + 6;
+    for (const dir of [-1, 1]) {
+      ctx.save();
+      ctx.translate(size * 0.5, y);
+      ctx.rotate(dir * (0.95 - t * 0.32));
+      const grad = ctx.createLinearGradient(0, 0, 0, -span);
+      grad.addColorStop(0, '#2d4a13');
+      grad.addColorStop(0.6, '#3f6e1b');
+      grad.addColorStop(1, '#588c24');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(-wid, -span * 0.35, -wid * 0.45, -span * 0.75);
+      ctx.lineTo(0, -span);
+      ctx.lineTo(wid * 0.45, -span * 0.75);
+      ctx.quadraticCurveTo(wid, -span * 0.35, 0, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(132, 204, 22, 0.38)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, -2);
+      ctx.lineTo(0, -span * 0.88);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+  // Terminal leaflet
+  ctx.fillStyle = '#4d7c0f';
+  ctx.beginPath();
+  ctx.moveTo(size * 0.5, size * 0.19);
+  ctx.quadraticCurveTo(size * 0.43, size * 0.1, size * 0.5, size * 0.02);
+  ctx.quadraticCurveTo(size * 0.57, size * 0.1, size * 0.5, size * 0.19);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
+  disposables.push(tex);
+  return tex;
+}
+
+/**
+ * Generates vertical fibrous bark bump texture for realistic tree trunks & limbs.
+ */
+export function createBarkBumpTexture(
+  disposables: Array<{ dispose: () => void }>,
+  anisotropy = 4,
+): THREE.CanvasTexture {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#707070';
+  ctx.fillRect(0, 0, size, size);
+  let seed = 1973;
+  const rnd = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+  for (let i = 0; i < 95; i++) {
+    const x = rnd() * size;
+    const w = 1 + rnd() * 4;
+    const shade = Math.round(45 + rnd() * 140);
+    ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
+    ctx.fillRect(x, 0, w, size);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
+  disposables.push(tex);
+  return tex;
+}
+
+/**
+ * Builds a gracefully curved 3-blade grass clump BufferGeometry pivoted at bottom center.
+ */
+export function createMultiBladeGrassGeometry(
+  bladeWidth = 0.055,
+  bladeHeight = 0.27,
+): THREE.BufferGeometry {
+  const segsY = 3;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const bladeConfigs = [
+    { yaw: 0.0, lean: 0.09, hScale: 1.0, wScale: 1.0, ox: -0.016, oz: 0.0 },
+    { yaw: 2.15, lean: 0.11, hScale: 0.84, wScale: 0.9, ox: 0.018, oz: -0.012 },
+    { yaw: 4.25, lean: 0.08, hScale: 0.72, wScale: 0.85, ox: 0.0, oz: 0.02 },
+  ];
+
+  let vOffset = 0;
+  for (const b of bladeConfigs) {
+    const cosY = Math.cos(b.yaw);
+    const sinY = Math.sin(b.yaw);
+    for (let j = 0; j <= segsY; j++) {
+      const t = j / segsY;
+      const w = bladeWidth * b.wScale * (1.0 - t * 0.88) * 0.5;
+      const y = bladeHeight * b.hScale * t;
+      const bend = b.lean * t * t;
+      for (const s of [-1, 1]) {
+        const lx = s * w;
+        const lz = bend;
+        const rx = lx * cosY - lz * sinY + b.ox;
+        const rz = lx * sinY + lz * cosY + b.oz;
+        positions.push(rx, y, rz);
+        uvs.push(s > 0 ? 1 : 0, t);
+      }
+    }
+    for (let j = 0; j < segsY; j++) {
+      const a = vOffset + j * 2;
+      const bIdx = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      indices.push(a, bIdx, c, bIdx, d, c);
+    }
+    vOffset += (segsY + 1) * 2;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Generates realistic multi-branched irregular shelterbelt windbreak trees
+ * with textured fibrous bark trunks/limbs and layered alpha-cutout leaf-spray canopies.
  */
 export function buildRealisticTreesInstanced(
   treeCoords: ReadonlyArray<readonly [number, number, number]>,
   disposables: Array<{ dispose: () => void }>,
+  anisotropy = 4,
 ): { group: THREE.Group; windUniform: WindUniforms } {
   const group = new THREE.Group();
   const windUniform: WindUniforms = { uTime: { value: 0 }, uWindFactor: { value: 1.0 } };
 
   // Tapered bark limb segment pivoted at bottom (0 -> 1)
-  const limbGeo = new THREE.CylinderGeometry(0.038, 0.085, 1.0, 7);
+  const limbGeo = new THREE.CylinderGeometry(0.036, 0.088, 1.0, 8);
   limbGeo.translate(0, 0.5, 0);
+  const barkBump = createBarkBumpTexture(disposables, anisotropy);
   const barkMat = new THREE.MeshStandardMaterial({
-    color: 0x4b382a,
+    color: 0x523c2c,
     roughness: 0.94,
     metalness: 0.02,
+    bumpMap: barkBump,
+    bumpScale: 0.025,
   });
 
-  // Irregular ruffled bough cluster (displaced icosahedron)
-  const boughGeo = new THREE.IcosahedronGeometry(0.42, 1);
-  const bPos = boughGeo.attributes.position;
-  for (let i = 0; i < bPos.count; i++) {
-    const x = bPos.getX(i);
-    const y = bPos.getY(i);
-    const z = bPos.getZ(i);
-    const n = 1.0 + 0.22 * Math.sin(x * 7.2 + y * 5.4) + 0.16 * Math.cos(z * 6.8 - y * 4.1);
-    bPos.setXYZ(i, x * n * 1.15, y * n * 0.78, z * n * 1.15);
+  // Curved alpha-cutout leaf-spray card (2x2 gently bowed patch catching sunlight naturally)
+  const sprayTex = createLeafSprayTexture(disposables, anisotropy);
+  const sprayGeo = new THREE.PlaneGeometry(0.95, 0.95, 2, 2);
+  const sPos = sprayGeo.attributes.position;
+  for (let i = 0; i < sPos.count; i++) {
+    const sx = sPos.getX(i);
+    const sy = sPos.getY(i);
+    // Gentle organic arch so sprays read volumetrically from every orbit angle
+    sPos.setZ(i, -(sx * sx + sy * sy) * 0.28);
   }
-  boughGeo.computeVertexNormals();
+  sprayGeo.computeVertexNormals();
 
   const foliageMat = new THREE.MeshStandardMaterial({
+    map: sprayTex,
     color: 0xffffff,
-    roughness: 0.86,
+    alphaTest: 0.4,
+    side: THREE.DoubleSide,
+    roughness: 0.72,
     metalness: 0.02,
   });
-  foliageMat.customProgramCacheKey = () => 'tree-wind-sway-v2';
+  foliageMat.customProgramCacheKey = () => 'tree-leaf-spray-wind-v3';
   foliageMat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, windUniform);
     shader.vertexShader =
@@ -793,19 +1098,19 @@ export function buildRealisticTreesInstanced(
          #ifdef USE_INSTANCING
            tInstWp = instanceMatrix * tInstWp;
          #endif
-         float swayAmt = max(0.0, position.y + 0.35);
+         float tipFlex = clamp(uv.y, 0.0, 1.0);
          float windSpeed = 1.0 + (uWindFactor - 1.0) * 0.65;
-         float tPhase = uTime * 1.35 * windSpeed + tInstWp.x * 0.65 + tInstWp.z * 0.55;
-         transformed.x += sin(tPhase) * 0.042 * uWindFactor * swayAmt;
-         transformed.z += cos(tPhase * 0.84) * 0.03 * uWindFactor * swayAmt;`,
+         float tPhase = uTime * 1.6 * windSpeed + tInstWp.x * 0.7 + tInstWp.z * 0.55;
+         transformed.x += sin(tPhase) * 0.068 * uWindFactor * tipFlex;
+         transformed.z += cos(tPhase * 0.87) * 0.052 * uWindFactor * tipFlex;`,
       );
   };
 
-  // Per tree: 1 main trunk + 3 structural limbs = 4 limb instances; 6 irregular bough puffs
-  const limbsPerTree = 4;
-  const puffsPerTree = 6;
+  // Per tree: 1 trunk + 3 main limbs + 3 secondary forks = 7 limbs; 20 angled leaf-spray cards
+  const limbsPerTree = 7;
+  const spraysPerTree = 20;
   const limbsMesh = new THREE.InstancedMesh(limbGeo, barkMat, treeCoords.length * limbsPerTree);
-  const canopyMesh = new THREE.InstancedMesh(boughGeo, foliageMat, treeCoords.length * puffsPerTree);
+  const canopyMesh = new THREE.InstancedMesh(sprayGeo, foliageMat, treeCoords.length * spraysPerTree);
   limbsMesh.castShadow = true;
   limbsMesh.receiveShadow = true;
   canopyMesh.castShadow = true;
@@ -821,47 +1126,63 @@ export function buildRealisticTreesInstanced(
     // Main trunk
     dummy.position.set(tx, -1.24, tz);
     dummy.rotation.set((idx % 2 === 0 ? 1 : -1) * 0.04, yaw, 0.03);
-    dummy.scale.set(sc * 1.25, sc * 1.25, sc * 1.25);
+    dummy.scale.set(sc * 1.28, sc * 1.32, sc * 1.28);
     dummy.updateMatrix();
     limbsMesh.setMatrixAt(lIdx++, dummy.matrix);
 
-    // 3 angled secondary branches
+    // 3 primary angled limbs + 3 higher fork twigs
     for (let b = 0; b < 3; b++) {
       const ba = yaw + (b / 3) * Math.PI * 2;
-      dummy.position.set(tx, -1.24 + sc * 0.78, tz);
-      dummy.rotation.set(Math.sin(ba) * 0.56, ba, -Math.cos(ba) * 0.56);
-      dummy.scale.set(sc * 0.62, sc * 0.82, sc * 0.62);
+      dummy.position.set(tx, -1.24 + sc * 0.8, tz);
+      dummy.rotation.set(Math.sin(ba) * 0.58, ba, -Math.cos(ba) * 0.58);
+      dummy.scale.set(sc * 0.62, sc * 0.88, sc * 0.62);
+      dummy.updateMatrix();
+      limbsMesh.setMatrixAt(lIdx++, dummy.matrix);
+
+      const fa = ba + 0.52;
+      dummy.position.set(
+        tx + Math.cos(ba) * sc * 0.34,
+        -1.24 + sc * 1.32,
+        tz + Math.sin(ba) * sc * 0.34,
+      );
+      dummy.rotation.set(Math.sin(fa) * 0.72, fa, -Math.cos(fa) * 0.72);
+      dummy.scale.set(sc * 0.35, sc * 0.52, sc * 0.35);
       dummy.updateMatrix();
       limbsMesh.setMatrixAt(lIdx++, dummy.matrix);
     }
 
-    // 6 asymmetrical layered canopy boughs
-    const puffOffsets: Array<[number, number, number, number]> = [
-      [0, 1.75, 0, 1.05],
-      [0.38, 1.48, 0.22, 0.84],
-      [-0.36, 1.45, -0.25, 0.88],
-      [0.18, 1.56, -0.38, 0.78],
-      [-0.24, 1.62, 0.34, 0.82],
-      [0.05, 1.98, -0.06, 0.72],
-    ];
-    puffOffsets.forEach(([ox, oy, oz, pScale], pIdx) => {
-      const cosY = Math.cos(yaw);
-      const sinY = Math.sin(yaw);
-      const rx = ox * cosY - oz * sinY;
-      const rz = ox * sinY + oz * cosY;
-      dummy.position.set(tx + rx * sc, -1.24 + oy * sc, tz + rz * sc);
-      dummy.rotation.set(pIdx * 0.6, yaw + pIdx * 0.9, 0.15);
-      dummy.scale.setScalar(sc * pScale);
+    // 20 fanned curved leaf-spray cards arranged in an airy layered natural crown
+    for (let s = 0; s < spraysPerTree; s++) {
+      const layer = s < 8 ? 0 : s < 16 ? 1 : 2;
+      const layerCount = layer === 2 ? 4 : 8;
+      const slot = s < 8 ? s : s < 16 ? s - 8 : s - 16;
+      const az = yaw + (slot / layerCount) * Math.PI * 2 + layer * 0.44 + ((idx + s) % 3) * 0.14;
+      const rad = layer === 0 ? 0.56 : layer === 1 ? 0.38 : 0.14;
+      const cy = layer === 0 ? 1.46 : layer === 1 ? 1.78 : 2.08;
+      const jitterY = ((idx * 7 + s * 13) % 10) / 10 * 0.16 - 0.08;
+
+      dummy.position.set(
+        tx + Math.cos(az) * rad * sc,
+        -1.24 + (cy + jitterY) * sc,
+        tz + Math.sin(az) * rad * sc,
+      );
+      // Tilt sprays outward like natural sunlit boughs
+      const tilt = layer === 0 ? 0.92 : layer === 1 ? 0.62 : 0.34;
+      dummy.rotation.set(tilt + ((s % 2) * 0.22 - 0.11), -az + Math.PI / 2, ((s % 3) - 1) * 0.28);
+      const spSc = sc * (layer === 2 ? 0.85 : 0.95 + (s % 3) * 0.14);
+      dummy.scale.set(spSc, spSc * (0.9 + (s % 2) * 0.18), spSc);
       dummy.updateMatrix();
       canopyMesh.setMatrixAt(cIdx, dummy.matrix);
+
+      // Shade inner/lower sprays deeper emerald, sunlit crown tips warmer olive-lime
       col.setHSL(
-        0.28 + ((idx + pIdx) % 4) * 0.02,
-        0.34 + (pIdx % 2) * 0.06,
-        0.19 + (pIdx % 3) * 0.045,
+        0.24 + ((idx + s) % 4) * 0.022,
+        0.18 + layer * 0.05,
+        0.72 + layer * 0.1 + ((s % 3) * 0.06),
       );
       canopyMesh.setColorAt(cIdx, col);
       cIdx++;
-    });
+    }
   });
 
   limbsMesh.instanceMatrix.needsUpdate = true;
@@ -871,20 +1192,30 @@ export function buildRealisticTreesInstanced(
   canopyMesh.computeBoundingSphere();
 
   group.add(limbsMesh, canopyMesh);
-  disposables.push(limbGeo, barkMat, boughGeo, foliageMat);
+  disposables.push(limbGeo, barkMat, sprayGeo, foliageMat);
   return { group, windUniform };
 }
 
-function createResearchFarmGroundTexture(anisotropy: number): THREE.CanvasTexture {
+function createResearchFarmGroundMaps(
+  anisotropy: number,
+  disposables: Array<{ dispose: () => void }>,
+): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
   const size = 1024;
   const c = document.createElement('canvas');
   c.width = size;
   c.height = size;
   const ctx = c.getContext('2d')!;
 
-  // Natural Mediterranean/subtropical agricultural valley grass & field loam
-  ctx.fillStyle = '#243124';
+  const b = document.createElement('canvas');
+  b.width = size;
+  b.height = size;
+  const bCtx = b.getContext('2d')!;
+
+  // Rich organic meadow & agricultural loam base
+  ctx.fillStyle = '#253122';
   ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, size, size);
 
   let seed = 9182;
   const rand = () => {
@@ -892,56 +1223,162 @@ function createResearchFarmGroundTexture(anisotropy: number): THREE.CanvasTextur
     return (seed - 1) / 2147483646;
   };
 
-  for (let i = 0; i < 650; i++) {
-    ctx.fillStyle = rand() > 0.5 ? '#2d3b29' : '#1b261c';
-    ctx.globalAlpha = 0.3 + rand() * 0.25;
+  // Multi-scale organic soil, turf, damp hollow & dry grass mottling
+  const palette = ['#2d3b27', '#1c271b', '#333b25', '#2a3320', '#242e1f', '#3a3925'];
+  for (let i = 0; i < 1200; i++) {
+    const px = rand() * size;
+    const py = rand() * size;
+    const rad = 6 + rand() * 38;
+    ctx.fillStyle = palette[Math.floor(rand() * palette.length)];
+    ctx.globalAlpha = 0.22 + rand() * 0.28;
     ctx.beginPath();
-    ctx.arc(rand() * size, rand() * size, 10 + rand() * 34, 0, Math.PI * 2);
+    ctx.arc(px, py, rad, 0, Math.PI * 2);
     ctx.fill();
+
+    const bv = Math.floor(96 + rand() * 68);
+    bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+    bCtx.globalAlpha = 0.22;
+    bCtx.beginPath();
+    bCtx.arc(px, py, rad * 0.7, 0, Math.PI * 2);
+    bCtx.fill();
   }
   ctx.globalAlpha = 1;
+  bCtx.globalAlpha = 1;
 
-  // Exterior cultivated trial plots (left, right, and rear plots)
-  const drawTrialPlot = (x: number, y: number, w: number, h: number) => {
-    ctx.fillStyle = '#332419';
-    ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = '#473324';
-    ctx.lineWidth = 4;
-    ctx.strokeRect(x, y, w, h);
-    for (let fy = y + 12; fy < y + h - 8; fy += 18) {
-      ctx.fillStyle = '#443123';
-      ctx.fillRect(x + 8, fy, w - 16, 7);
+  // Fine mineral grain / grass stipple
+  for (let i = 0; i < 6500; i++) {
+    const px = rand() * size;
+    const py = rand() * size;
+    const lum = rand();
+    ctx.fillStyle = lum > 0.65 ? '#485435' : lum > 0.3 ? '#1e281a' : '#3d3324';
+    ctx.globalAlpha = 0.25;
+    ctx.fillRect(px, py, 2, 2);
+    bCtx.fillStyle = lum > 0.5 ? '#a8a8a8' : '#585858';
+    bCtx.globalAlpha = 0.32;
+    bCtx.fillRect(px, py, 2, 2);
+  }
+  ctx.globalAlpha = 1;
+  bCtx.globalAlpha = 1;
+
+  // Scientific topographic elevation contour lines matching terrain lift (r > 11m)
+  ctx.strokeStyle = 'rgba(130, 198, 178, 0.16)';
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([8, 6]);
+  for (const [rPx, label] of [
+    [255, '+0.0m'],
+    [340, '+0.5m'],
+    [420, '+1.0m'],
+    [488, '+1.5m'],
+  ] as const) {
+    ctx.beginPath();
+    ctx.ellipse(512, 512, rPx, rPx * 0.96, 0.1, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(148, 210, 194, 0.35)';
+    ctx.font = 'bold 12px monospace';
+    ctx.fillText(label, 512 + rPx * 0.72, 512 - rPx * 0.62);
+  }
+  ctx.setLineDash([]);
+
+  // Subtle 10m geospatial survey grid crosshairs
+  ctx.strokeStyle = 'rgba(148, 194, 176, 0.1)';
+  ctx.lineWidth = 1;
+  for (let gx = 128; gx < size; gx += 192) {
+    for (let gy = 128; gy < size; gy += 192) {
+      ctx.beginPath();
+      ctx.moveTo(gx - 10, gy);
+      ctx.lineTo(gx + 10, gy);
+      ctx.moveTo(gx, gy - 10);
+      ctx.lineTo(gx, gy + 10);
+      ctx.stroke();
     }
+  }
+
+  // Scientific furrowed soil-mapping trial plots (real ridge & trough shading + labels)
+  const drawTrialPlot = (
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    label: string,
+    baseColor: string,
+    ridgeColor: string,
+  ) => {
+    ctx.fillStyle = '#1b1611';
+    ctx.fillRect(x - 4, y - 4, w + 8, h + 8);
+    ctx.fillStyle = baseColor;
+    ctx.fillRect(x, y, w, h);
+
+    for (let fy = y + 10; fy < y + h - 8; fy += 16) {
+      // Furrow shadow trough
+      ctx.fillStyle = 'rgba(14, 10, 7, 0.55)';
+      ctx.fillRect(x + 8, fy + 6, w - 16, 6);
+      // Raised soil bed ridge
+      ctx.fillStyle = ridgeColor;
+      ctx.fillRect(x + 8, fy, w - 16, 6);
+      // Matching bump relief ridge
+      bCtx.fillStyle = '#c8c8c8';
+      bCtx.fillRect(x + 8, fy, w - 16, 6);
+      bCtx.fillStyle = '#383838';
+      bCtx.fillRect(x + 8, fy + 6, w - 16, 6);
+    }
+
+    ctx.strokeStyle = 'rgba(148, 210, 194, 0.34)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x, y, w, h);
+
+    ctx.fillStyle = 'rgba(209, 250, 229, 0.58)';
+    ctx.font = 'bold 12px monospace';
+    ctx.fillText(label, x + 8, y - 10);
   };
-  drawTrialPlot(90, 120, 220, 250);
-  drawTrialPlot(714, 120, 220, 250);
-  drawTrialPlot(90, 620, 220, 240);
-  drawTrialPlot(714, 620, 220, 240);
 
-  // Crushed limestone farm service access road
-  ctx.fillStyle = '#4a4d47';
-  ctx.fillRect(0, 770, size, 88);
-  ctx.fillStyle = '#3f423d';
-  ctx.fillRect(468, 560, 88, 220);
+  drawTrialPlot(86, 118, 228, 248, 'PLOT A1 · SANDY LOAM', '#463423', '#604933');
+  drawTrialPlot(710, 118, 228, 248, 'PLOT A2 · SILTY LOAM', '#37281b', '#4d3927');
+  drawTrialPlot(710, 622, 228, 240, 'PLOT B2 · CLAY LOAM', '#3a2219', '#523225');
 
-  for (let i = 0; i < 2200; i++) {
-    ctx.fillStyle = rand() > 0.5 ? '#666b63' : '#2f322e';
-    ctx.globalAlpha = 0.42;
-    ctx.fillRect(rand() * size, 770 + rand() * 88, 2 + rand() * 3, 2 + rand() * 3);
+  // Crushed limestone haul road linking FPO factory (bottom-left) & main farm gate
+  ctx.fillStyle = '#3f443e';
+  ctx.fillRect(0, 755, size, 96);
+  ctx.fillStyle = '#3a3f3a';
+  ctx.fillRect(466, 560, 92, 210);
+
+  // Dual compacted tractor/reefer wheel-track ruts
+  ctx.fillStyle = 'rgba(28, 30, 28, 0.48)';
+  ctx.fillRect(0, 774, size, 14);
+  ctx.fillRect(0, 818, size, 14);
+  bCtx.fillStyle = '#484848';
+  bCtx.fillRect(0, 774, size, 14);
+  bCtx.fillRect(0, 818, size, 14);
+
+  // Gravel scatter along farm road
+  for (let i = 0; i < 4200; i++) {
+    const px = rand() * size;
+    const py = 755 + rand() * 96;
+    ctx.fillStyle = rand() > 0.5 ? '#6d7369' : '#2d312c';
+    ctx.globalAlpha = 0.46;
+    ctx.fillRect(px, py, 2 + rand() * 2.5, 2 + rand() * 2.5);
+    bCtx.fillStyle = rand() > 0.5 ? '#b4b4b4' : '#5a5a5a';
+    bCtx.globalAlpha = 0.4;
+    bCtx.fillRect(px, py, 2, 2);
   }
   ctx.globalAlpha = 1;
+  bCtx.globalAlpha = 1;
 
   // Concrete research trench apron centered beneath cutaway slab
-  ctx.fillStyle = '#373e39';
-  ctx.fillRect(390, 410, 244, 204);
-  ctx.strokeStyle = '#57625a';
+  ctx.fillStyle = '#3a423d';
+  ctx.fillRect(388, 408, 248, 208);
+  ctx.strokeStyle = '#607067';
   ctx.lineWidth = 4;
-  ctx.strokeRect(390, 410, 244, 204);
+  ctx.strokeRect(388, 408, 248, 208);
 
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = anisotropy;
-  return tex;
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = anisotropy;
+
+  const bumpMap = new THREE.CanvasTexture(b);
+  bumpMap.anisotropy = Math.min(4, anisotropy);
+
+  disposables.push(map, bumpMap);
+  return { map, bumpMap };
 }
 
 /**
@@ -955,17 +1392,17 @@ export function buildFarmLandscape(
   disposables: Array<{ dispose: () => void }>,
 ): { group: THREE.Group; soilGroundMat: THREE.MeshStandardMaterial; windUniform: WindUniforms } {
   const group = new THREE.Group();
-  const groundTex = createResearchFarmGroundTexture(anisotropy);
+  const groundMaps = createResearchFarmGroundMaps(anisotropy, disposables);
   const windUniform: WindUniforms = { uTime: { value: 0 }, uWindFactor: { value: 1.0 } };
 
-  const terrainGeo = new THREE.PlaneGeometry(54, 54, 26, 26);
+  const terrainGeo = new THREE.PlaneGeometry(54, 54, 34, 34);
   const tPos = terrainGeo.attributes.position;
   for (let i = 0; i < tPos.count; i++) {
     const vx = tPos.getX(i);
     const vy = tPos.getY(i);
     const r = Math.hypot(vx, vy);
-    if (r > 11.0) {
-      const lift = Math.min(1.8, Math.pow((r - 11.0) / 14.0, 1.35) * 1.65);
+    if (r > 11.5) {
+      const lift = Math.min(2.1, Math.pow((r - 11.5) / 14.0, 1.35) * 1.85);
       const undulation = Math.sin(vx * 0.35) * Math.cos(vy * 0.32) * 0.28;
       tPos.setZ(i, lift + undulation);
     }
@@ -973,7 +1410,9 @@ export function buildFarmLandscape(
   terrainGeo.computeVertexNormals();
 
   const soilGroundMat = new THREE.MeshStandardMaterial({
-    map: groundTex,
+    map: groundMaps.map,
+    bumpMap: groundMaps.bumpMap,
+    bumpScale: 0.085,
     roughness: 0.94,
     metalness: 0.03,
   });
@@ -1065,55 +1504,91 @@ export function buildFarmLandscape(
   fenceRails.computeBoundingSphere();
   group.add(fenceRails);
 
-  // Exterior trial field leafy crop tufts seeded inside the 4 outer plots
-  const tuftGeo = new THREE.IcosahedronGeometry(0.16, 0);
-  tuftGeo.scale(1.2, 0.72, 1.2);
-  tuftGeo.translate(0, 0.11, 0);
-  const tuftMat = new THREE.MeshStandardMaterial({
+  // Exterior trial field real leafy crop rosettes (alpha-cutout fanned leaf sprays + blossoms)
+  const cropLeafTex = createLeafSprayTexture(disposables, anisotropy);
+  const cropLeafGeo = new THREE.PlaneGeometry(0.42, 0.44, 1, 2);
+  cropLeafGeo.translate(0, 0.2, 0);
+  const cPos = cropLeafGeo.attributes.position;
+  for (let i = 0; i < cPos.count; i++) {
+    const cy = cPos.getY(i);
+    cPos.setZ(i, Math.pow(cy / 0.44, 2) * 0.14);
+  }
+  cropLeafGeo.computeVertexNormals();
+  const cropLeafMat = new THREE.MeshStandardMaterial({
+    map: cropLeafTex,
     color: 0xffffff,
-    roughness: 0.85,
+    alphaTest: 0.4,
+    side: THREE.DoubleSide,
+    roughness: 0.78,
+    metalness: 0.02,
   });
+  const cropBlossomGeo = new THREE.DodecahedronGeometry(0.032, 0);
+  const cropBlossomMat = new THREE.MeshStandardMaterial({ color: 0xfef08a, roughness: 0.65 });
+
   const plotCenters: Array<[number, number]> = [
     [-7.6, -7.2],
     [7.6, -7.2],
     [-7.6, 5.2],
     [7.6, 5.2],
   ];
-  const tuftCount = plotCenters.length * 16;
-  const tufts = new THREE.InstancedMesh(tuftGeo, tuftMat, tuftCount);
-  const col = new THREE.Color();
-  let tIdx = 0;
+  const validCropCoords: Array<{ x: number; z: number; r: number; c: number }> = [];
   plotCenters.forEach(([cx, cz]) => {
     for (let r = 0; r < 4; r++) {
       for (let c = 0; c < 4; c++) {
-        dummy.position.set(cx + (c - 1.5) * 0.9, -1.24, cz + (r - 1.5) * 0.95);
-        dummy.rotation.set(0, (r + c) * 0.8, 0);
-        const s = 0.82 + ((r * 3 + c) % 4) * 0.14;
-        dummy.scale.set(s, s, s);
-        dummy.updateMatrix();
-        tufts.setMatrixAt(tIdx, dummy.matrix);
-        col.setHSL(0.32 + ((r + c) % 3) * 0.025, 0.38, 0.22 + (r % 2) * 0.04);
-        tufts.setColorAt(tIdx, col);
-        tIdx++;
+        const px = cx + (c - 1.5) * 0.9;
+        const pz = cz + (r - 1.5) * 0.95;
+        // Keep pond basin & FPO warehouse concrete apron free of stray trial crops
+        if (Math.hypot(px - 7.4, pz - 5.4) < 2.65) continue;
+        if (px > -16.2 && px < -4.1 && pz > 5.4 && pz < 13.8) continue;
+        validCropCoords.push({ x: px, z: pz, r, c });
       }
     }
+  });
+
+  const leavesPerPlant = 4;
+  const tufts = new THREE.InstancedMesh(
+    cropLeafGeo,
+    cropLeafMat,
+    Math.max(1, validCropCoords.length * leavesPerPlant),
+  );
+  const cropBlossoms = new THREE.InstancedMesh(
+    cropBlossomGeo,
+    cropBlossomMat,
+    Math.max(1, validCropCoords.length),
+  );
+  const col = new THREE.Color();
+  let tIdx = 0;
+  let bIdx = 0;
+  validCropCoords.forEach(({ x, z, r, c }, idx) => {
+    const baseYaw = (r + c) * 0.8 + idx * 0.37;
+    const s = 0.82 + ((r * 3 + c) % 4) * 0.14;
+    for (let l = 0; l < leavesPerPlant; l++) {
+      const a = baseYaw + (l / leavesPerPlant) * Math.PI * 2;
+      dummy.position.set(x, -1.24, z);
+      dummy.rotation.set(0.55 + (l % 2) * 0.16, a, 0);
+      dummy.scale.set(s, s * (0.9 + (l % 2) * 0.18), s);
+      dummy.updateMatrix();
+      tufts.setMatrixAt(tIdx, dummy.matrix);
+      col.setHSL(0.25 + ((r + c + l) % 3) * 0.025, 0.22, 0.78 + (l % 2) * 0.14);
+      tufts.setColorAt(tIdx, col);
+      tIdx++;
+    }
+    dummy.position.set(x, -1.24 + 0.24 * s, z);
+    dummy.rotation.set(0, baseYaw, 0);
+    const showBlossom = (r + c) % 2 === 0 ? 1.0 : 0.001;
+    dummy.scale.setScalar(s * showBlossom);
+    dummy.updateMatrix();
+    cropBlossoms.setMatrixAt(bIdx++, dummy.matrix);
   });
   tufts.instanceMatrix.needsUpdate = true;
   if (tufts.instanceColor) tufts.instanceColor.needsUpdate = true;
   tufts.computeBoundingSphere();
-  group.add(tufts);
+  cropBlossoms.instanceMatrix.needsUpdate = true;
+  cropBlossoms.computeBoundingSphere();
+  group.add(tufts, cropBlossoms);
 
-  // GPU Wind-Swaying Instanced Grass Clumps around fence line, field perimeter & gravel apron
-  const grassBladeGeo = new THREE.PlaneGeometry(0.055, 0.26, 1, 3);
-  grassBladeGeo.translate(0, 0.13, 0);
-  const gPos = grassBladeGeo.attributes.position;
-  for (let i = 0; i < gPos.count; i++) {
-    const gy = gPos.getY(i);
-    const t = gy / 0.26;
-    gPos.setX(i, gPos.getX(i) * (1.0 - t * 0.82));
-    gPos.setZ(i, Math.pow(t, 2) * 0.065);
-  }
-  grassBladeGeo.computeVertexNormals();
+  // GPU Wind-Swaying Instanced Curved 3-Blade Grass Clumps around fence line & perimeter
+  const grassBladeGeo = createMultiBladeGrassGeometry(0.056, 0.29);
 
   const grassMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -1186,6 +1661,13 @@ export function buildFarmLandscape(
       if (Math.abs(gx) < slabW * 0.55 && Math.abs(gz) < slabD * 0.55) {
         gx += gx >= 0 ? 4.4 : -4.4;
       }
+      // Keep grass clear of retention pond water & FPO concrete apron
+      if (Math.hypot(gx - 7.4, gz - 5.4) < 2.25) {
+        gx += 2.6;
+      }
+      if (gx > -16.2 && gx < -4.1 && gz > 5.4 && gz < 13.8) {
+        gz = 4.6 - gRand() * 1.1;
+      }
     }
     dummy.position.set(gx, -1.24, gz);
     dummy.rotation.set((gRand() - 0.5) * 0.22, gRand() * Math.PI * 2, (gRand() - 0.5) * 0.16);
@@ -1202,7 +1684,6 @@ export function buildFarmLandscape(
   group.add(grassMesh);
 
   disposables.push(
-    groundTex,
     terrainGeo,
     soilGroundMat,
     gravelApronGeo,
@@ -1212,8 +1693,10 @@ export function buildFarmLandscape(
     postGeo,
     railGeo,
     woodMat,
-    tuftGeo,
-    tuftMat,
+    cropLeafGeo,
+    cropLeafMat,
+    cropBlossomGeo,
+    cropBlossomMat,
     grassBladeGeo,
     grassMat,
   );

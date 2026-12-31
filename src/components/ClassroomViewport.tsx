@@ -11,7 +11,8 @@ import {
   ViewMode,
   WeatherId,
 } from '../types/classroom';
-import { SENSOR_NODE_SPECS } from '../data/agronomyData';
+import { CaretakerState, CaretakerTaskId } from '../simulation/caretakerSystem';
+import { getLiveActionAlert, SENSOR_NODE_SPECS } from '../data/agronomyData';
 import {
   CLIMATE_PROFILES,
   classifyVpdStatus,
@@ -19,6 +20,8 @@ import {
   formatSolarClock,
   WEATHER_PARAMS,
 } from '../simulation/cropCultivation';
+import { ScientificOverlayOptions } from '../simulation/advancedAgronomy';
+import { WarehouseState } from '../simulation/postHarvestPhysics';
 
 interface ClassroomViewportProps {
   simState: SimulationState;
@@ -46,6 +49,16 @@ interface ClassroomViewportProps {
   onToggleHaf: () => void;
   onToggleCo2: () => void;
   onOpenPlan: () => void;
+  selectionResetKey?: number;
+  scientificOverlays?: ScientificOverlayOptions;
+  warehouseState?: WarehouseState;
+  onWarehousePatch?: (partial: Partial<WarehouseState>) => void;
+  onWarehouseAutoSetup?: () => void;
+  caretakerState?: CaretakerState;
+  onCaretakerPhase?: (phase: 'idle' | 'walking' | 'working', progress: number) => void;
+  onCaretakerTaskComplete?: (taskId: Exclude<CaretakerTaskId, 'idle'>) => void;
+  onCaretakerFollowToggle?: (next?: boolean) => void;
+  cameraFocusRequest?: { preset: CameraPreset; seq: number } | null;
   onSensorChange?: (sensor: SensorNodeTelemetry | null) => void;
   onPlantChange?: (plant: PlantTelemetry | null) => void;
 }
@@ -59,6 +72,9 @@ const MODE_OPTIONS: Array<{ id: ViewMode; label: string; keyHint: string }> = [
 const CAMERA_PRESETS: Array<{ id: CameraPreset; label: string }> = [
   { id: 'isometric', label: 'Iso' },
   { id: 'interior', label: 'Inside' },
+  { id: 'weather', label: 'Weather' },
+  { id: 'warehouse', label: 'Warehouse' },
+  { id: 'warehouse-inside', label: 'Cold Room' },
   { id: 'profile', label: 'Side' },
   { id: 'topdown', label: 'Top' },
 ];
@@ -100,6 +116,16 @@ export function ClassroomViewport({
   onToggleHaf,
   onToggleCo2,
   onOpenPlan,
+  selectionResetKey = 0,
+  scientificOverlays,
+  warehouseState,
+  onWarehousePatch,
+  onWarehouseAutoSetup,
+  caretakerState,
+  onCaretakerPhase,
+  onCaretakerTaskComplete,
+  onCaretakerFollowToggle,
+  cameraFocusRequest,
   onSensorChange,
   onPlantChange,
 }: ClassroomViewportProps) {
@@ -114,6 +140,7 @@ export function ClassroomViewport({
   const [selectedPlant, setSelectedPlant] = useState<PlantTelemetry | null>(null);
   const [activeCamPreset, setActiveCamPreset] = useState<CameraPreset | null>('isometric');
   const [hudVisible, setHudVisible] = useState(true);
+  const [audioEnabled, setAudioEnabled] = useState(false);
   const [showClimateDrawer, setShowClimateDrawer] = useState(false);
   const [webglError, setWebglError] = useState(false);
 
@@ -157,6 +184,47 @@ export function ClassroomViewport({
     sceneRef.current?.updatePhysics(physics, simState);
   }, [physics, simState]);
 
+  useEffect(() => {
+    if (scientificOverlays) {
+      sceneRef.current?.setScientificOverlays(scientificOverlays);
+    }
+  }, [scientificOverlays]);
+
+  useEffect(() => {
+    if (warehouseState) {
+      sceneRef.current?.setWarehouseState(warehouseState);
+    }
+  }, [warehouseState]);
+
+  const onCaretakerPhaseRef = useRef(onCaretakerPhase);
+  const onCaretakerTaskCompleteRef = useRef(onCaretakerTaskComplete);
+  onCaretakerPhaseRef.current = onCaretakerPhase;
+  onCaretakerTaskCompleteRef.current = onCaretakerTaskComplete;
+
+  useEffect(() => {
+    sceneRef.current?.setCaretakerCallbacks({
+      onPhaseChange: (phase, progress) => onCaretakerPhaseRef.current?.(phase, progress),
+      onTaskComplete: (taskId) => onCaretakerTaskCompleteRef.current?.(taskId),
+    });
+  }, []);
+
+  useEffect(() => {
+    if (caretakerState) {
+      sceneRef.current?.setCaretakerState(
+        caretakerState.mode,
+        caretakerState.activeTaskId,
+        caretakerState.followCamera,
+      );
+    }
+  }, [caretakerState]);
+
+  useEffect(() => {
+    if (cameraFocusRequest) {
+      setActiveCamPreset(cameraFocusRequest.preset);
+      sceneRef.current?.setCameraPreset(cameraFocusRequest.preset);
+    }
+  }, [cameraFocusRequest]);
+
   // Refresh renderer size when returning to the 3D Lab tab or toggling Expanded / Drawer layout
   useEffect(() => {
     if (isVisible) {
@@ -165,6 +233,16 @@ export function ClassroomViewport({
       });
     }
   }, [isVisible, isExpanded, showExpandedDrawer]);
+
+  // Clear stale 3D sensor/plant selections when switching farm setups or resetting the lab
+  useEffect(() => {
+    setSelectedSensor(null);
+    setSelectedPlant(null);
+    onSensorChangeRef.current?.(null);
+    onPlantChangeRef.current?.(null);
+    sceneRef.current?.clearSelectedSensor();
+    sceneRef.current?.clearSelectedPlant();
+  }, [simState.modelId, selectionResetKey]);
 
   // Keyboard shortcuts for modes (1, 2, 3), space (Play/Pause), reset (R), and HUD toggle (H)
   useEffect(() => {
@@ -211,11 +289,13 @@ export function ClassroomViewport({
         : 'text-light-primary';
 
   const handlePresetClick = (preset: CameraPreset) => {
+    if (caretakerState?.followCamera) onCaretakerFollowToggle?.(false);
     setActiveCamPreset(preset);
     sceneRef.current?.setCameraPreset(preset);
   };
 
   const handleReset = () => {
+    if (caretakerState?.followCamera) onCaretakerFollowToggle?.(false);
     setActiveCamPreset('isometric');
     sceneRef.current?.resetCamera();
   };
@@ -239,6 +319,12 @@ export function ClassroomViewport({
     setSelectedPlant(null);
     onPlantChangeRef.current?.(null);
     sceneRef.current?.clearSelectedPlant();
+  };
+
+  const handleToggleAudio = () => {
+    const next = !audioEnabled;
+    const active = sceneRef.current?.setAudioEnabled(next) ?? next;
+    setAudioEnabled(active);
   };
 
   const isNft = simState.modelId === 'hydroponic-nft';
@@ -854,6 +940,150 @@ export function ClassroomViewport({
               {renderInspectorBody()}
             </div>
           )}
+
+          {/* Floating In-Room FPO Cold-Storage Environment & Auto Setup Card */}
+          {warehouseState &&
+            (activeCamPreset === 'warehouse' || activeCamPreset === 'warehouse-inside') && (
+              <div
+                aria-label="FPO cold-room environment controls"
+                className="hidden sm:flex flex-col gap-2 absolute bottom-3 left-3 w-[300px] p-3 rounded-md bg-[#0b1518]/92 backdrop-blur-sm border border-light-primary/45 shadow-xl z-20"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-label text-label-sm text-light-primary">
+                    FPO Cold-Room Environment
+                  </span>
+                  <button
+                    type="button"
+                    aria-pressed={warehouseState.autoSetupMode}
+                    onClick={() => onWarehouseAutoSetup?.()}
+                    className={`px-2 py-0.5 rounded-sm font-label text-[10px] border transition-colors cursor-pointer whitespace-nowrap ${
+                      warehouseState.autoSetupMode
+                        ? 'bg-light-primary text-light-on-primary border-light-primary'
+                        : 'bg-light-surface-container text-light-on-surface border-light-outline-variant hover:border-light-primary'
+                    }`}
+                  >
+                    {warehouseState.autoSetupMode ? 'Auto ON' : 'Auto Setup'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1 font-mono text-[10px] tabular-nums text-light-on-surface-variant">
+                  <span>{warehouseState.chamberTempC.toFixed(1)}°C live</span>
+                  <span className="text-center text-sky-300">{Math.round(warehouseState.chamberRhPct)}% RH</span>
+                  <span className="text-right">{warehouseState.ethylenePpm.toFixed(2)} ppm</span>
+                </div>
+
+                <label className="flex flex-col gap-0.5">
+                  <div className="flex justify-between font-mono text-[10px] tabular-nums">
+                    <span className="text-light-on-surface-variant">Target Temp</span>
+                    <span className={warehouseState.targetTempC < 10 ? 'text-sky-300' : warehouseState.targetTempC > 16 ? 'text-accent' : 'text-light-primary'}>
+                      {warehouseState.targetTempC.toFixed(1)}°C
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={6}
+                    max={22}
+                    step={0.5}
+                    value={warehouseState.targetTempC}
+                    onChange={(e) =>
+                      onWarehousePatch?.({ targetTempC: Number(e.target.value), autoSetupMode: false })
+                    }
+                    className="w-full accent-teal-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <div className="flex justify-between font-mono text-[10px] tabular-nums">
+                    <span className="text-light-on-surface-variant">Target RH</span>
+                    <span className="text-sky-300">{warehouseState.targetRhPct}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={65}
+                    max={96}
+                    step={1}
+                    value={warehouseState.targetRhPct}
+                    onChange={(e) =>
+                      onWarehousePatch?.({ targetRhPct: Number(e.target.value), autoSetupMode: false })
+                    }
+                    className="w-full accent-sky-400 cursor-pointer"
+                  />
+                </label>
+
+                <div className="grid grid-cols-3 gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onWarehousePatch?.({ targetTempC: 14, targetRhPct: 90, autoSetupMode: false })
+                    }
+                    className="px-1.5 py-0.5 rounded-sm font-label text-[10px] bg-light-surface-container-low border border-light-outline-variant text-light-on-surface-variant hover:text-light-on-surface cursor-pointer"
+                  >
+                    Green 14°C
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onWarehousePatch?.({ targetTempC: 12.5, targetRhPct: 90, autoSetupMode: false })
+                    }
+                    className="px-1.5 py-0.5 rounded-sm font-label text-[10px] bg-light-surface-container-low border border-light-outline-variant text-light-on-surface-variant hover:text-light-on-surface cursor-pointer"
+                  >
+                    Mix 12.5°C
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onWarehousePatch?.({ targetTempC: 10.5, targetRhPct: 92, autoSetupMode: false })
+                    }
+                    className="px-1.5 py-0.5 rounded-sm font-label text-[10px] bg-light-surface-container-low border border-light-outline-variant text-light-on-surface-variant hover:text-light-on-surface cursor-pointer"
+                  >
+                    Ripe 10.5°C
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    aria-pressed={warehouseState.ethyleneScrubberOn}
+                    onClick={() =>
+                      onWarehousePatch?.({
+                        ethyleneScrubberOn: !warehouseState.ethyleneScrubberOn,
+                        autoSetupMode: false,
+                      })
+                    }
+                    className={`px-1.5 py-0.5 rounded-sm font-label text-[10px] border cursor-pointer ${
+                      warehouseState.ethyleneScrubberOn
+                        ? 'bg-light-primary text-light-on-primary border-light-primary'
+                        : 'bg-light-surface-container-low text-light-on-surface-variant border-light-outline-variant'
+                    }`}
+                  >
+                    Scrubber {warehouseState.ethyleneScrubberOn ? 'On' : 'Off'}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={warehouseState.hydroCoolerOn}
+                    onClick={() =>
+                      onWarehousePatch?.({
+                        hydroCoolerOn: !warehouseState.hydroCoolerOn,
+                        autoSetupMode: false,
+                      })
+                    }
+                    className={`px-1.5 py-0.5 rounded-sm font-label text-[10px] border cursor-pointer ${
+                      warehouseState.hydroCoolerOn
+                        ? 'bg-light-primary text-light-on-primary border-light-primary'
+                        : 'bg-light-surface-container-low text-light-on-surface-variant border-light-outline-variant'
+                    }`}
+                  >
+                    Pre-Cool {warehouseState.hydroCoolerOn ? 'On' : 'Off'}
+                  </button>
+                </div>
+
+                {warehouseState.autoSetupMode && warehouseState.lastAutoReason && (
+                  <p className="font-body text-[10px] leading-snug text-light-primary">
+                    {warehouseState.lastAutoReason}
+                  </p>
+                )}
+              </div>
+            )}
         </div>
 
         {/* Mobile-Docked Active Inspector (keeps mobile 3D view clear) */}
@@ -971,19 +1201,39 @@ export function ClassroomViewport({
             </div>
           </div>
 
-          {/* Right: HUD Inspector Toggle */}
-          <button
-            type="button"
-            onClick={() => setHudVisible((prev) => !prev)}
-            title="Show or hide 3D inspector overlay (H)"
-            aria-label={hudVisible ? 'Hide inspector card' : 'Show inspector card'}
-            className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-sm font-label text-label-sm text-light-on-surface-variant hover:text-light-primary hover:bg-light-surface-container transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-              {hudVisible ? 'visibility_off' : 'visibility'}
-            </span>
-            <span>{hudVisible ? 'Hide Card' : 'Show Card'}</span>
-          </button>
+          {/* Right: Ambience Audio & HUD Inspector Toggles */}
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={handleToggleAudio}
+              title="Toggle live farm soundscape (wind, rain, pump, fans)"
+              aria-label={audioEnabled ? 'Mute farm audio' : 'Unmute farm audio'}
+              aria-pressed={audioEnabled}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm font-label text-label-sm transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
+                audioEnabled
+                  ? 'text-light-primary bg-light-surface-container'
+                  : 'text-light-on-surface-variant hover:text-light-primary hover:bg-light-surface-container'
+              }`}
+            >
+              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                {audioEnabled ? 'volume_up' : 'volume_off'}
+              </span>
+              <span className="hidden md:inline">{audioEnabled ? 'Sound On' : 'Sound'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setHudVisible((prev) => !prev)}
+              title="Show or hide 3D inspector overlay (H)"
+              aria-label={hudVisible ? 'Hide inspector card' : 'Show inspector card'}
+              className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-sm font-label text-label-sm text-light-on-surface-variant hover:text-light-primary hover:bg-light-surface-container transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                {hudVisible ? 'visibility_off' : 'visibility'}
+              </span>
+              <span>{hudVisible ? 'Hide Card' : 'Show Card'}</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1047,52 +1297,11 @@ export function ClassroomViewport({
       {/* Live Real-Time Action Instruction Strip */}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-light-outline-variant font-body text-label-sm tabular-nums">
         {(() => {
-          if (physics.healthState === 'DRY STRESS') {
+          const alert = getLiveActionAlert(physics, simState);
+          if (alert.tone !== 'neutral') {
             return (
-              <span className="text-accent">
-                Action: Moisture low ({physics.loamVwc}%) — set Watering to On or Auto now.
-              </span>
-            );
-          }
-          if (physics.rootOxygenPct < 55) {
-            return (
-              <span className="text-accent">
-                Action: Low root O₂ ({physics.rootOxygenPct}%) — pause watering so pore air recovers.
-              </span>
-            );
-          }
-          if (physics.healthState === 'OVER-SATURATED' || (!isNft && physics.drainageMmHr > 0.6)) {
-            return (
-              <span className="text-light-secondary">
-                Action: Draining {physics.drainageMmHr} mm/h ({physics.leachedNitrateG}g N lost) — switch Watering to Auto or lower flow.
-              </span>
-            );
-          }
-          if (physics.calciumStatus === 'Low Ca Flow') {
-            return (
-              <span className="text-light-secondary">
-                Action: Low Ca uptake (VPD {physics.climate.vpdKpa} kPa) — boost airflow to prevent tipburn or rot.
-              </span>
-            );
-          }
-          if (physics.climate.co2DosingActive && (physics.climate.ventOpen || physics.climate.fansActive)) {
-            return (
-              <span className="text-light-secondary">
-                Action: CO₂ dosing with vents/fans open ({physics.climate.co2Ppm} ppm) — close vents or switch to Auto.
-              </span>
-            );
-          }
-          if (physics.climate.vpdKpa > 1.5) {
-            return (
-              <span className="text-light-secondary">
-                Action: Air too dry ({physics.climate.vpdKpa} kPa VPD) — open Shade, Fans, or Mist under Time &amp; Climate.
-              </span>
-            );
-          }
-          if (physics.climate.condensationGhr >= 6 || physics.climate.rhPct >= 86 || physics.climate.vpdKpa < 0.45) {
-            return (
-              <span className="text-light-secondary">
-                Action: Glazing condensation ({physics.climate.condensationGhr} g/h · {physics.climate.rhPct}% RH) — open Vent, Fans, or HAF.
+              <span className={alert.tone === 'accent' ? 'text-accent' : 'text-light-secondary'}>
+                {alert.text}
               </span>
             );
           }
@@ -1119,7 +1328,7 @@ export function ClassroomViewport({
           }
           return (
             <span className="text-light-on-surface-variant">
-              Nominal ({physics.loamVwc}% VWC · Photo {physics.photosynthesisUmol} µmol/m²s · CO₂ {physics.climate.co2Ppm} ppm) — click any plant or sensor.
+              {alert.text}
             </span>
           );
         })()}

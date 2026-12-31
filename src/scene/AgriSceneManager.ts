@@ -62,6 +62,28 @@ import {
   createSilverMulchMaps,
   createWovenWeedMatMaps,
 } from './pbrMaterials';
+import { buildRealismUpgrade, RealismUpgradeRig } from './realismUpgrade3D';
+import { FarmAmbienceAudio } from './farmAmbienceAudio';
+import { buildScientificOverlays, ScientificOverlaysRig } from './scientificOverlays3D';
+import {
+  computeAdvancedAgronomy,
+  ScientificOverlayOptions,
+} from '../simulation/advancedAgronomy';
+import {
+  buildPackhouseWarehouse,
+  PackhouseWarehouseRig,
+  WAREHOUSE_POS,
+} from './packhouseWarehouse3D';
+import { buildCaretaker3D, CaretakerRig } from './caretaker3D';
+import { CaretakerMode, CaretakerTaskId } from '../simulation/caretakerSystem';
+import {
+  createInitialWarehouseState,
+  WarehouseState,
+} from '../simulation/postHarvestPhysics';
+import {
+  buildCeaAgronomyAndEcology,
+  CeaEcologyRig,
+} from './ceaAgronomyAndEcology3D';
 
 // Pre-allocated math helpers (zero GC in render loop)
 const _vec3A = new THREE.Vector3();
@@ -94,6 +116,76 @@ function isSoftwareWebGLContext(gl: WebGLRenderingContext | WebGL2RenderingConte
   } catch {
     return false;
   }
+}
+
+function createPipeFlowTexture(anisotropy: number, alongV: boolean): THREE.CanvasTexture {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+
+  ctx.fillStyle = '#0e7490';
+  ctx.fillRect(0, 0, size, size);
+
+  // Soft banded water base + directional bright streaks
+  const grad = alongV
+    ? ctx.createLinearGradient(0, 0, 0, size)
+    : ctx.createLinearGradient(0, 0, size, 0);
+  grad.addColorStop(0.0, '#0891b2');
+  grad.addColorStop(0.25, '#22d3ee');
+  grad.addColorStop(0.5, '#0e7490');
+  grad.addColorStop(0.75, '#67e8f9');
+  grad.addColorStop(1.0, '#0891b2');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  // Laminar flow streaks
+  ctx.fillStyle = 'rgba(207, 250, 254, 0.55)';
+  const streaks = [
+    [10, 14, 52],
+    [34, 62, 44],
+    [60, 28, 56],
+    [88, 76, 40],
+    [110, 6, 48],
+    [22, 92, 36],
+    [74, 96, 38],
+  ];
+  for (const [across, start, len] of streaks) {
+    if (alongV) {
+      ctx.fillRect(across, start, 4, len);
+      if (start + len > size) ctx.fillRect(across, 0, 4, start + len - size);
+    } else {
+      ctx.fillRect(start, across, len, 4);
+      if (start + len > size) ctx.fillRect(0, across, start + len - size, 4);
+    }
+  }
+
+  // Entrained micro-bubbles
+  const bubbles = [
+    [18, 42, 4],
+    [48, 86, 3],
+    [70, 16, 4.5],
+    [98, 52, 3.5],
+    [116, 102, 3],
+    [30, 114, 2.5],
+    [84, 68, 2.8],
+  ];
+  for (const [a, b, r] of bubbles) {
+    const bx = alongV ? a : b;
+    const by = alongV ? b : a;
+    ctx.beginPath();
+    ctx.arc(bx, by, r, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(236, 254, 255, 0.85)';
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(4, anisotropy);
+  return tex;
 }
 
 function createGridFloorTexture(anisotropy: number): THREE.CanvasTexture {
@@ -412,7 +504,80 @@ export class AgriSceneManager {
   private maxAniso = 1;
   private lastClastsDepth = -1;
   private cisternSightMesh!: THREE.Mesh;
+  private cisternWaterMesh!: THREE.Mesh;
+  private cisternWaterTop!: THREE.Mesh;
+  private cisternWaterMat!: THREE.MeshPhysicalMaterial;
+  private cisternBubbles: Array<{ mesh: THREE.Mesh; angle: number; radius: number; phase: number }> = [];
+  private downspoutWaterMat!: THREE.MeshPhysicalMaterial;
+  private downspoutFlowTex!: THREE.CanvasTexture;
+  private downspoutCurve!: THREE.CatmullRomCurve3;
+  private downspoutDrops: Array<{ mesh: THREE.Mesh; phase: number }> = [];
+  private boosterFlowTex!: THREE.CanvasTexture;
+  private boosterFlowMat!: THREE.MeshPhysicalMaterial;
+  private boosterCurve!: THREE.CatmullRomCurve3;
+  private boosterPulses: Array<{ mesh: THREE.Mesh; phase: number }> = [];
+  private dripFlowTex!: THREE.CanvasTexture;
+  private dripFlowMat!: THREE.MeshPhysicalMaterial;
+  private manifoldFlowTex!: THREE.CanvasTexture;
+  private manifoldFlowMat!: THREE.MeshPhysicalMaterial;
+  private drainFlowTex!: THREE.CanvasTexture;
+  private sumpWaterMesh!: THREE.Mesh;
+  private sumpWaterMat!: THREE.MeshPhysicalMaterial;
+  private sumpHeaderFlowMat!: THREE.MeshPhysicalMaterial;
+  private sumpBubbles: Array<{ mesh: THREE.Mesh; bx: number; bz: number; phase: number }> = [];
+  private pipeFlowPulses: Array<{ mesh: THREE.Mesh; bx: number; phase: number }> = [];
+  private manifoldPulses: Array<{ mesh: THREE.Mesh; dir: 1 | -1; phase: number }> = [];
+  private feedFlowTex!: THREE.CanvasTexture;
+  private feedFlowMat!: THREE.MeshPhysicalMaterial;
+  private doseFlowPulses: Array<{ mesh: THREE.Mesh; curve: THREE.CatmullRomCurve3; phase: number }> = [];
+  private drainPulses: Array<{ mesh: THREE.Mesh; dx: number; phase: number }> = [];
+  private tankALiquidMesh!: THREE.Mesh;
+  private tankBLiquidMesh!: THREE.Mesh;
+  private tankATopMesh!: THREE.Mesh;
+  private tankBTopMesh!: THREE.Mesh;
   private pvLedMat!: THREE.MeshBasicMaterial;
+  private realismRig: RealismUpgradeRig | null = null;
+  private farmAmbience = new FarmAmbienceAudio();
+  private gravelMatRef: THREE.MeshStandardMaterial | null = null;
+  private swaleMatRef: THREE.MeshStandardMaterial | null = null;
+  private curbMatRef: THREE.MeshStandardMaterial | null = null;
+  private soilGroundMatRef: THREE.MeshStandardMaterial | null = null;
+  private lastSunDayFactor = 0.7;
+  private lastIsDay = true;
+  private scientificRig: ScientificOverlaysRig | null = null;
+  private scientificOverlays: ScientificOverlayOptions = {
+    showThermalRibbon: false,
+    showPipePressure: false,
+    showSoilSlice: false,
+    soilSliceZ: 0,
+    faultMode: 'none',
+  };
+  private warehouseRig: PackhouseWarehouseRig | null = null;
+  private warehouseState: WarehouseState = createInitialWarehouseState();
+  private ceaEcologyRig: CeaEcologyRig | null = null;
+  private caretakerRig: CaretakerRig | null = null;
+  private caretakerMode: CaretakerMode = 'auto';
+  private caretakerTaskId: CaretakerTaskId = 'prune';
+  private caretakerFollow = false;
+  private pressedKeys = new Set<string>();
+  private caretakerCallbacks: {
+    onPhaseChange?: (phase: 'idle' | 'walking' | 'working', progress: number) => void;
+    onTaskComplete?: (taskId: Exclude<CaretakerTaskId, 'idle'>) => void;
+  } = {};
+  private handleKeyDown = (e: KeyboardEvent) => {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if ((e.target as HTMLElement | null)?.isContentEditable) return;
+    if (
+      e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD' ||
+      e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'ArrowLeft' || e.code === 'ArrowRight'
+    ) {
+      this.pressedKeys.add(e.code);
+    }
+  };
+  private handleKeyUp = (e: KeyboardEvent) => {
+    this.pressedKeys.delete(e.code);
+  };
 
   private moisturePlumesGroup = new THREE.Group();
   private moisturePlumes: THREE.Mesh[] = [];
@@ -617,8 +782,8 @@ export class AgriSceneManager {
     this.controls.target.copy(DEFAULT_TARGET);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.07;
-    this.controls.minDistance = 1.4;
-    this.controls.maxDistance = 15.5;
+    this.controls.minDistance = 0.7;
+    this.controls.maxDistance = 34.0;
     this.controls.minPolarAngle = 0.08;
     this.controls.maxPolarAngle = Math.PI * 0.56;
     this.controls.enablePan = true;
@@ -644,7 +809,70 @@ export class AgriSceneManager {
     this.buildRootMesh();
     this.buildPolyhouseStructure(maxAniso);
     this.buildStationProps(maxAniso);
+    this.realismRig = buildRealismUpgrade({
+      polyW: POLY_W,
+      polyD: POLY_D,
+      polyH: POLY_H,
+      anisotropy: maxAniso,
+      isSoftwareGl: this.isSoftwareGl,
+      disposables: this.disposables,
+    });
+    this.rootGroup.add(this.realismRig.group);
+    if (this.gravelMatRef) {
+      this.gravelMatRef.color.setHex(0xc8cec8);
+      this.gravelMatRef.map = this.realismRig.gravelMaps.map;
+      this.gravelMatRef.normalMap = this.realismRig.gravelMaps.normalMap;
+      this.gravelMatRef.normalScale.set(0.95, 0.95);
+      this.gravelMatRef.roughnessMap = this.realismRig.gravelMaps.roughnessMap;
+      this.gravelMatRef.needsUpdate = true;
+    }
+    if (this.swaleMatRef) {
+      this.swaleMatRef.color.setHex(0x98a199);
+      this.swaleMatRef.map = this.realismRig.gravelMaps.map;
+      this.swaleMatRef.normalMap = this.realismRig.gravelMaps.normalMap;
+      this.swaleMatRef.normalScale.set(1.25, 1.25);
+      this.swaleMatRef.needsUpdate = true;
+    }
+    if (this.curbMatRef) {
+      this.curbMatRef.color.setHex(0xaeb7b0);
+      this.curbMatRef.map = this.realismRig.curbMaps.map;
+      this.curbMatRef.roughnessMap = this.realismRig.curbMaps.roughnessMap;
+      this.curbMatRef.needsUpdate = true;
+    }
     this.buildSensorNodes(maxAniso);
+    this.scientificRig = buildScientificOverlays({
+      bedXs: BED_XS,
+      slabW: SLAB_W,
+      slabD: SLAB_D,
+      polyD: POLY_D,
+      disposables: this.disposables,
+    });
+    this.rootGroup.add(this.scientificRig.group);
+    this.warehouseRig = buildPackhouseWarehouse({
+      anisotropy: maxAniso,
+      disposables: this.disposables,
+    });
+    this.rootGroup.add(this.warehouseRig.group);
+    this.ceaEcologyRig = buildCeaAgronomyAndEcology({
+      bedXs: BED_XS,
+      polyW: POLY_W,
+      polyD: POLY_D,
+      polyH: POLY_H,
+      anisotropy: maxAniso,
+      disposables: this.disposables,
+    });
+    this.rootGroup.add(this.ceaEcologyRig.group);
+    this.caretakerRig = buildCaretaker3D({
+      anisotropy: maxAniso,
+      disposables: this.disposables,
+      callbacks: {
+        onPhaseChange: (phase, progress) =>
+          this.caretakerCallbacks.onPhaseChange?.(phase, progress),
+        onTaskComplete: (taskId) =>
+          this.caretakerCallbacks.onTaskComplete?.(taskId),
+      },
+    });
+    this.rootGroup.add(this.caretakerRig.group);
 
     this.applySimulationState(this.simState);
     this.emitOrbitMetrics();
@@ -656,6 +884,8 @@ export class AgriSceneManager {
     dom.addEventListener('pointerup', this.handlePointerUp);
     dom.addEventListener('pointermove', this.handlePointerMove);
     dom.addEventListener('pointerleave', this.handlePointerLeave);
+    window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keyup', this.handleKeyUp);
 
     this.resizeObserver = new ResizeObserver(() => this.refreshLayout());
     this.resizeObserver.observe(container);
@@ -1008,6 +1238,7 @@ export class AgriSceneManager {
   private buildFloor(anisotropy: number) {
     const landscape = buildFarmLandscape(anisotropy, SLAB_W, SLAB_D, this.disposables);
     this.grassWindUniform = landscape.windUniform;
+    this.soilGroundMatRef = landscape.soilGroundMat;
     this.rootGroup.add(landscape.group);
 
     // Exterior drainage gravel yard pad immediately around the polyhouse
@@ -1017,6 +1248,7 @@ export class AgriSceneManager {
       roughness: 0.95,
       metalness: 0.04,
     });
+    this.gravelMatRef = gravelMat;
     const gravelPad = new THREE.Mesh(gravelGeo, gravelMat);
     gravelPad.rotation.x = -Math.PI / 2;
     gravelPad.position.y = -0.012;
@@ -1030,6 +1262,7 @@ export class AgriSceneManager {
       roughness: 0.96,
       metalness: 0.06,
     });
+    this.swaleMatRef = swaleMat;
     [-POLY_W - 0.17, POLY_W + 0.17].forEach((sx) => {
       const swale = new THREE.Mesh(swaleGeo, swaleMat);
       swale.position.set(sx, -0.004, 0);
@@ -1193,35 +1426,64 @@ export class AgriSceneManager {
     this.waterTableMesh.renderOrder = 2;
     this.waterTableMesh.visible = false;
 
-    // Perforated subsurface French drain tile pipes seated at bottom of subsoil
+    // Perforated subsurface French drain tile pipes (translucent shell revealing moving drainage water)
     const drainPipeGeo = new THREE.CylinderGeometry(0.055, 0.055, d + 0.14, 16, 1, true);
-    const drainPipeMat = new THREE.MeshStandardMaterial({
-      color: 0x475569,
-      roughness: 0.45,
-      metalness: 0.35,
+    const drainPipeMat = new THREE.MeshPhysicalMaterial({
+      color: 0x94a3b8,
+      roughness: 0.22,
+      metalness: 0.15,
+      clearcoat: 0.7,
+      transparent: true,
+      opacity: 0.3,
+      depthWrite: false,
       side: THREE.DoubleSide,
     });
     const drainWaterGeo = new THREE.CylinderGeometry(0.036, 0.036, d + 0.12, 12);
+    this.drainFlowTex = createPipeFlowTexture(this.maxAniso, true);
+    this.drainFlowTex.repeat.set(1, 5);
     this.drainWaterMat = new THREE.MeshPhysicalMaterial({
       color: 0x38bdf8,
+      map: this.drainFlowTex,
       emissive: 0x0284c7,
       emissiveIntensity: 0.45,
-      roughness: 0.15,
+      roughness: 0.14,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.78,
+    });
+    const drainPulseGeo = new THREE.SphereGeometry(0.022, 8, 6);
+    const drainPulseMat = new THREE.MeshBasicMaterial({
+      color: 0xbae6fd,
+      transparent: true,
+      opacity: 0.85,
     });
     const drainCollarGeo = new THREE.TorusGeometry(0.06, 0.012, 8, 16);
-    [-1.65, 1.65].forEach((dx) => {
+    [-1.65, 1.65].forEach((dx, dIdx) => {
       const pipe = new THREE.Mesh(drainPipeGeo, drainPipeMat);
       pipe.rotation.x = Math.PI / 2;
       pipe.position.set(dx, 0, 0);
+      pipe.renderOrder = 3;
       const water = new THREE.Mesh(drainWaterGeo, this.drainWaterMat);
       water.rotation.x = Math.PI / 2;
       water.position.set(dx, -0.012, 0);
+      water.renderOrder = 2;
       const collarF = new THREE.Mesh(drainCollarGeo, drainPipeMat);
       collarF.position.set(dx, 0, d / 2 + 0.06);
       this.drainPipesGroup.add(pipe, water, collarF);
+
+      for (let p = 0; p < 4; p++) {
+        const pulse = new THREE.Mesh(drainPulseGeo, drainPulseMat);
+        pulse.scale.set(0.8, 0.8, 2.0);
+        pulse.position.set(dx, -0.012, -d * 0.45 + p * (d * 0.3));
+        pulse.renderOrder = 3;
+        this.drainPipesGroup.add(pulse);
+        this.drainPulses.push({
+          mesh: pulse,
+          dx,
+          phase: (dIdx * 0.33 + p * 0.25) % 1,
+        });
+      }
     });
+    this.disposables.push(this.drainFlowTex, drainPulseGeo, drainPulseMat);
 
     // 3D mineral pebbles, gravel clasts, and organic aggregates inside cutaway
     const clasts = buildSoilClastsInstancedMesh(w, d);
@@ -1519,11 +1781,44 @@ export class AgriSceneManager {
       side: THREE.DoubleSide,
     });
 
-    // Shared Commercial Drip Irrigation Components (HDPE lateral lines & emitters)
-    const pipeMat = new THREE.MeshStandardMaterial({
-      color: 0xc26328,
-      roughness: 0.44,
-      metalness: 0.12,
+    // Shared Commercial Drip Irrigation Components (clear acrylic tubing revealing moving water cores)
+    const pipeMat = new THREE.MeshPhysicalMaterial({
+      color: 0xdffaf6,
+      roughness: 0.12,
+      metalness: 0.05,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.1,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+    });
+    this.dripFlowTex = createPipeFlowTexture(this.maxAniso, true);
+    this.dripFlowTex.repeat.set(1, 7);
+    this.dripFlowMat = new THREE.MeshPhysicalMaterial({
+      color: 0x5eead4,
+      map: this.dripFlowTex,
+      emissive: 0x0d9488,
+      emissiveIntensity: 0.45,
+      roughness: 0.14,
+      transparent: true,
+      opacity: 0.88,
+    });
+    this.manifoldFlowTex = createPipeFlowTexture(this.maxAniso, true);
+    this.manifoldFlowTex.repeat.set(1, 8);
+    this.manifoldFlowMat = new THREE.MeshPhysicalMaterial({
+      color: 0x38bdf8,
+      map: this.manifoldFlowTex,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.42,
+      roughness: 0.14,
+      transparent: true,
+      opacity: 0.88,
+    });
+    const pulseBeadGeo = new THREE.SphereGeometry(0.0125, 8, 6);
+    const pulseBeadMat = new THREE.MeshBasicMaterial({
+      color: 0xccfbf1,
+      transparent: true,
+      opacity: 0.92,
     });
     const collarMat = new THREE.MeshStandardMaterial({
       color: 0x181c1a,
@@ -1547,7 +1842,8 @@ export class AgriSceneManager {
       depthWrite: false,
     });
 
-    const pipeGeo = new THREE.CylinderGeometry(0.015, 0.015, 4.34, 12);
+    const pipeGeo = new THREE.CylinderGeometry(0.0175, 0.0175, 4.34, 12);
+    const pipeWaterGeo = new THREE.CylinderGeometry(0.0115, 0.0115, 4.32, 10);
     const collarGeo = new THREE.CylinderGeometry(0.023, 0.023, 0.036, 12);
     const stakeGeo = new THREE.CylinderGeometry(0.009, 0.009, 0.16, 8);
     const dropGeo = new THREE.SphereGeometry(0.018, 10, 10);
@@ -1595,12 +1891,31 @@ export class AgriSceneManager {
       furrow.receiveShadow = true;
       this.furrowBedsGroup.add(furrow);
 
-      // Lateral Drip Line
+      // Transparent Lateral Drip Line + Moving Inner Water Core & Pulses
+      const pipeWater = new THREE.Mesh(pipeWaterGeo, this.dripFlowMat);
+      pipeWater.rotation.x = Math.PI / 2;
+      pipeWater.position.set(bx, 0.17, 0);
+      pipeWater.renderOrder = 3;
+      this.dripPipesGroup.add(pipeWater);
+
       const pipe = new THREE.Mesh(pipeGeo, pipeMat);
       pipe.rotation.x = Math.PI / 2;
       pipe.position.set(bx, 0.17, 0);
-      pipe.castShadow = true;
+      pipe.renderOrder = 4;
       this.dripPipesGroup.add(pipe);
+
+      for (let pb = 0; pb < 5; pb++) {
+        const bead = new THREE.Mesh(pulseBeadGeo, pulseBeadMat);
+        bead.scale.set(0.75, 0.75, 2.8);
+        bead.position.set(bx, 0.17, -2.0 + pb * 0.95);
+        bead.renderOrder = 3;
+        this.dripPipesGroup.add(bead);
+        this.pipeFlowPulses.push({
+          mesh: bead,
+          bx,
+          phase: (bIdx * 0.17 + pb * 0.2) % 1,
+        });
+      }
 
       [-2.14, 2.14].forEach((sz) => {
         const stake = new THREE.Mesh(stakeGeo, collarMat);
@@ -1645,51 +1960,150 @@ export class AgriSceneManager {
       });
     });
 
-    const manifoldGeo = new THREE.CylinderGeometry(0.024, 0.024, 4.72, 14);
+    const manifoldGeo = new THREE.CylinderGeometry(0.028, 0.028, 4.72, 14);
+    const manifoldWaterGeo = new THREE.CylinderGeometry(0.019, 0.019, 4.68, 12);
+    const manifoldWater = new THREE.Mesh(manifoldWaterGeo, this.manifoldFlowMat);
+    manifoldWater.rotation.z = Math.PI / 2;
+    manifoldWater.position.set(0, 0.17, -2.2);
+    manifoldWater.renderOrder = 3;
     const manifold = new THREE.Mesh(manifoldGeo, pipeMat);
     manifold.rotation.z = Math.PI / 2;
     manifold.position.set(0, 0.17, -2.2);
-    this.dripPipesGroup.add(manifold);
-    this.disposables.push(contactShadowMat, bedShadowGeo, plantCollarGeo, plantCollarMat);
+    manifold.renderOrder = 4;
+    this.dripPipesGroup.add(manifoldWater, manifold);
 
-    // NFT Closed-Loop Nutrient Sump Reservoir, Pump & Return Manifold (Unit 04 at foot end z = +2.48)
+    for (let mp = 0; mp < 6; mp++) {
+      const mBead = new THREE.Mesh(pulseBeadGeo, pulseBeadMat);
+      mBead.scale.set(3.2, 0.85, 0.85);
+      mBead.position.set(-2.2 + mp * 0.82, 0.17, -2.2);
+      mBead.renderOrder = 3;
+      this.dripPipesGroup.add(mBead);
+      this.manifoldPulses.push({
+        mesh: mBead,
+        dir: 1,
+        phase: (mp / 6) % 1,
+      });
+    }
+    this.disposables.push(
+      contactShadowMat,
+      bedShadowGeo,
+      plantCollarGeo,
+      plantCollarMat,
+      this.dripFlowTex,
+      this.dripFlowMat,
+      this.manifoldFlowTex,
+      this.manifoldFlowMat,
+      pipeWaterGeo,
+      manifoldWaterGeo,
+      pulseBeadGeo,
+      pulseBeadMat,
+    );
+
+    // NFT Closed-Loop Nutrient Sump Reservoir (transparent acrylic shell showing live water & return flow)
     const sumpBodyGeo = new THREE.BoxGeometry(1.12, 0.24, 0.42);
-    const sumpBodyMat = new THREE.MeshStandardMaterial({
-      color: 0x16221d,
-      roughness: 0.42,
-      metalness: 0.45,
+    const sumpBodyMat = new THREE.MeshPhysicalMaterial({
+      color: 0xdffaf6,
+      roughness: 0.12,
+      metalness: 0.06,
+      clearcoat: 0.9,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
     });
     const sumpBody = new THREE.Mesh(sumpBodyGeo, sumpBodyMat);
     sumpBody.position.set(0, 0.12, 2.5);
-    sumpBody.castShadow = true;
-    sumpBody.receiveShadow = true;
+    sumpBody.renderOrder = 4;
 
-    const sumpLidGeo = new THREE.BoxGeometry(1.16, 0.03, 0.46);
-    const sumpLidMat = new THREE.MeshStandardMaterial({
-      color: 0x2a3b33,
-      roughness: 0.38,
+    const sumpWaterGeo = new THREE.BoxGeometry(1.06, 0.19, 0.36);
+    this.sumpWaterMat = new THREE.MeshPhysicalMaterial({
+      color: 0x2dd4bf,
+      emissive: 0x0f766e,
+      emissiveIntensity: 0.32,
+      roughness: 0.1,
+      transparent: true,
+      opacity: 0.72,
+    });
+    this.sumpWaterMesh = new THREE.Mesh(sumpWaterGeo, this.sumpWaterMat);
+    this.sumpWaterMesh.position.set(0, 0.1, 2.5);
+    this.sumpWaterMesh.renderOrder = 2;
+
+    const sumpLidGeo = new THREE.BoxGeometry(1.16, 0.028, 0.46);
+    const sumpLidMat = new THREE.MeshPhysicalMaterial({
+      color: 0x334155,
+      roughness: 0.34,
       metalness: 0.55,
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
     });
     const sumpLid = new THREE.Mesh(sumpLidGeo, sumpLidMat);
     sumpLid.position.set(0, 0.25, 2.5);
+    sumpLid.renderOrder = 5;
 
-    const sumpWindowGeo = new THREE.BoxGeometry(0.74, 0.12, 0.02);
+    const sumpWindowGeo = new THREE.BoxGeometry(0.74, 0.015, 0.34);
     const sumpWindow = new THREE.Mesh(sumpWindowGeo, this.nftWaterMat);
-    sumpWindow.position.set(0, 0.12, 2.71);
+    sumpWindow.position.set(0, 0.195, 2.5);
 
-    const sumpHeaderGeo = new THREE.CylinderGeometry(0.026, 0.026, 4.68, 12);
-    const sumpHeader = new THREE.Mesh(sumpHeaderGeo, nftStandMat);
+    const sumpHeaderGeo = new THREE.CylinderGeometry(0.028, 0.028, 4.68, 12);
+    const sumpHeaderWaterGeo = new THREE.CylinderGeometry(0.018, 0.018, 4.64, 10);
+    this.sumpHeaderFlowMat = new THREE.MeshPhysicalMaterial({
+      color: 0x38bdf8,
+      map: this.manifoldFlowTex,
+      emissive: 0x0369a1,
+      emissiveIntensity: 0.38,
+      roughness: 0.14,
+      transparent: true,
+      opacity: 0.85,
+    });
+    const sumpHeaderWater = new THREE.Mesh(sumpHeaderWaterGeo, this.sumpHeaderFlowMat);
+    sumpHeaderWater.rotation.z = Math.PI / 2;
+    sumpHeaderWater.position.set(0, 0.075, 2.26);
+    sumpHeaderWater.renderOrder = 3;
+    const sumpHeader = new THREE.Mesh(sumpHeaderGeo, pipeMat);
     sumpHeader.rotation.z = Math.PI / 2;
     sumpHeader.position.set(0, 0.075, 2.26);
+    sumpHeader.renderOrder = 4;
 
-    const sumpDownspoutGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.24, 10);
+    const sumpDownspoutGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.24, 10);
+    const sumpDownWaterGeo = new THREE.CylinderGeometry(0.016, 0.016, 0.23, 8);
+    const sumpDownWater = new THREE.Mesh(sumpDownWaterGeo, this.dripFlowMat);
+    sumpDownWater.rotation.x = Math.PI / 2;
+    sumpDownWater.position.set(0, 0.14, 2.34);
+    sumpDownWater.renderOrder = 3;
     const sumpDownspout = new THREE.Mesh(sumpDownspoutGeo, pipeMat);
     sumpDownspout.rotation.x = Math.PI / 2;
     sumpDownspout.position.set(0, 0.14, 2.34);
+    sumpDownspout.renderOrder = 4;
 
     const pumpHousingGeo = new THREE.CylinderGeometry(0.075, 0.085, 0.18, 14);
-    const pumpHousing = new THREE.Mesh(pumpHousingGeo, pipeMat);
+    const pumpHousing = new THREE.Mesh(pumpHousingGeo, collarMat);
     pumpHousing.position.set(-0.42, 0.34, 2.5);
+
+    const sumpBubbleGeo = new THREE.SphereGeometry(0.011, 6, 6);
+    const sumpBubbleMat = new THREE.MeshBasicMaterial({
+      color: 0xccfbf1,
+      transparent: true,
+      opacity: 0.85,
+    });
+    for (let sb = 0; sb < 10; sb++) {
+      const bm = new THREE.Mesh(sumpBubbleGeo, sumpBubbleMat);
+      const bx = -0.44 + (sb / 9) * 0.88;
+      const bz = 2.38 + ((sb * 37) % 10) * 0.024;
+      bm.position.set(bx, 0.06, bz);
+      bm.renderOrder = 3;
+      this.nftChannelsGroup.add(bm);
+      this.sumpBubbles.push({ mesh: bm, bx, bz, phase: (sb * 0.19) % 1 });
+    }
+    this.nftChannelsGroup.add(this.sumpWaterMesh, sumpHeaderWater, sumpDownWater);
+    this.disposables.push(
+      sumpWaterGeo,
+      this.sumpWaterMat,
+      sumpHeaderWaterGeo,
+      this.sumpHeaderFlowMat,
+      sumpDownWaterGeo,
+      sumpBubbleGeo,
+      sumpBubbleMat,
+    );
 
     const nftBubbleGeo = new THREE.SphereGeometry(0.012, 6, 6);
     const nftBubbleMat = new THREE.MeshBasicMaterial({
@@ -2363,18 +2777,24 @@ export class AgriSceneManager {
       metalness: 0.9,
     });
     const tankMat = new THREE.MeshPhysicalMaterial({
-      color: 0x0f6b64,
+      color: 0xdffaf6,
       transparent: true,
-      opacity: 0.82,
-      roughness: 0.26,
-      metalness: 0.06,
+      opacity: 0.24,
+      roughness: 0.1,
+      metalness: 0.04,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.08,
+      depthWrite: false,
     });
     const tankBMat = new THREE.MeshPhysicalMaterial({
-      color: 0xa1510b,
+      color: 0xfff3e0,
       transparent: true,
-      opacity: 0.82,
-      roughness: 0.26,
-      metalness: 0.06,
+      opacity: 0.24,
+      roughness: 0.1,
+      metalness: 0.04,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.08,
+      depthWrite: false,
     });
     const housingMat = new THREE.MeshStandardMaterial({
       color: 0x2a352f,
@@ -2837,14 +3257,60 @@ export class AgriSceneManager {
     skidTray.position.set(-2.98, 0.012, -1.9);
     skidTray.receiveShadow = true;
 
+    const tankALiquidGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.38, 16);
+    const tankALiquidMat = new THREE.MeshPhysicalMaterial({
+      color: 0x14b8a6,
+      emissive: 0x0f766e,
+      emissiveIntensity: 0.36,
+      roughness: 0.12,
+      transparent: true,
+      opacity: 0.78,
+    });
+    const tankBLiquidMat = new THREE.MeshPhysicalMaterial({
+      color: 0xf59e0b,
+      emissive: 0xb45309,
+      emissiveIntensity: 0.32,
+      roughness: 0.12,
+      transparent: true,
+      opacity: 0.78,
+    });
+    const tankTopGeo = new THREE.CircleGeometry(0.158, 18);
+    const tankATopMat = new THREE.MeshBasicMaterial({
+      color: 0x99f6e4,
+      transparent: true,
+      opacity: 0.7,
+    });
+    const tankBTopMat = new THREE.MeshBasicMaterial({
+      color: 0xfde68a,
+      transparent: true,
+      opacity: 0.7,
+    });
+
+    this.tankALiquidMesh = new THREE.Mesh(tankALiquidGeo, tankALiquidMat);
+    this.tankALiquidMesh.position.set(-2.98, 0.21, -2.12);
+    this.tankALiquidMesh.renderOrder = 2;
+    this.tankATopMesh = new THREE.Mesh(tankTopGeo, tankATopMat);
+    this.tankATopMesh.rotation.x = -Math.PI / 2;
+    this.tankATopMesh.position.set(-2.98, 0.4, -2.12);
+    this.tankATopMesh.renderOrder = 3;
+
     const tankA = new THREE.Mesh(tankGeo, tankMat);
     tankA.position.set(-2.98, 0.26, -2.12);
-    tankA.castShadow = true;
+    tankA.renderOrder = 4;
     const capA = new THREE.Mesh(tankCapGeo, housingMat);
     capA.position.set(-2.98, 0.515, -2.12);
+
+    this.tankBLiquidMesh = new THREE.Mesh(tankALiquidGeo, tankBLiquidMat);
+    this.tankBLiquidMesh.position.set(-2.98, 0.21, -1.68);
+    this.tankBLiquidMesh.renderOrder = 2;
+    this.tankBTopMesh = new THREE.Mesh(tankTopGeo, tankBTopMat);
+    this.tankBTopMesh.rotation.x = -Math.PI / 2;
+    this.tankBTopMesh.position.set(-2.98, 0.4, -1.68);
+    this.tankBTopMesh.renderOrder = 3;
+
     const tankB = new THREE.Mesh(tankGeo, tankBMat);
     tankB.position.set(-2.98, 0.26, -1.68);
-    tankB.castShadow = true;
+    tankB.renderOrder = 4;
     const capB = new THREE.Mesh(tankCapGeo, housingMat);
     capB.position.set(-2.98, 0.515, -1.68);
 
@@ -2857,13 +3323,79 @@ export class AgriSceneManager {
       });
     });
 
+    // Clear dosing draw lines connecting Tank A (teal) & Tank B (amber) into the manifold solenoid
+    const clearFeedShellMat = new THREE.MeshPhysicalMaterial({
+      color: 0xe2f9f5,
+      roughness: 0.12,
+      clearcoat: 0.9,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+    });
+    this.feedFlowTex = createPipeFlowTexture(anisotropy, true);
+    this.feedFlowTex.repeat.set(1, 3);
+    this.feedFlowMat = new THREE.MeshPhysicalMaterial({
+      color: 0x5eead4,
+      map: this.feedFlowTex,
+      emissive: 0x0d9488,
+      emissiveIntensity: 0.45,
+      roughness: 0.12,
+      transparent: true,
+      opacity: 0.88,
+    });
+
+    const doseACurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-2.98, 0.46, -2.12),
+      new THREE.Vector3(-2.9, 0.42, -2.18),
+      new THREE.Vector3(-2.8, 0.22, -2.2),
+    ]);
+    const doseBCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-2.98, 0.46, -1.68),
+      new THREE.Vector3(-2.88, 0.38, -1.94),
+      new THREE.Vector3(-2.8, 0.22, -2.2),
+    ]);
+    const doseAGeo = new THREE.TubeGeometry(doseACurve, 12, 0.012, 8, false);
+    const doseBGeo = new THREE.TubeGeometry(doseBCurve, 12, 0.012, 8, false);
+    const doseATube = new THREE.Mesh(doseAGeo, clearFeedShellMat);
+    doseATube.renderOrder = 4;
+    const doseBTube = new THREE.Mesh(doseBGeo, clearFeedShellMat);
+    doseBTube.renderOrder = 4;
+    const doseBeadGeo = new THREE.SphereGeometry(0.01, 6, 6);
+    const doseAMat = new THREE.MeshBasicMaterial({ color: 0x5eead4 });
+    const doseBMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
+    for (let i = 0; i < 4; i++) {
+      const ba = new THREE.Mesh(doseBeadGeo, doseAMat);
+      ba.renderOrder = 3;
+      this.fertigationGroup.add(ba);
+      this.doseFlowPulses.push({
+        mesh: ba,
+        curve: doseACurve,
+        phase: i * 0.25,
+      });
+      const bb = new THREE.Mesh(doseBeadGeo, doseBMat);
+      bb.renderOrder = 3;
+      this.fertigationGroup.add(bb);
+      this.doseFlowPulses.push({
+        mesh: bb,
+        curve: doseBCurve,
+        phase: (i * 0.25 + 0.12) % 1,
+      });
+    }
+
     const filter = new THREE.Mesh(filterGeo, housingMat);
     filter.position.set(-2.65, 0.2, -2.18);
     const solenoid = new THREE.Mesh(solenoidGeo, brassMat);
     solenoid.position.set(-2.8, 0.19, -2.2);
-    const feedPipe = new THREE.Mesh(feedGeo, wireMat);
+    const feedWaterGeo = new THREE.CylinderGeometry(0.013, 0.013, 0.84, 8);
+    const feedWater = new THREE.Mesh(feedWaterGeo, this.feedFlowMat);
+    feedWater.rotation.z = Math.PI / 2;
+    feedWater.position.set(-2.45, 0.17, -2.2);
+    feedWater.renderOrder = 3;
+    const feedPipe = new THREE.Mesh(feedGeo, clearFeedShellMat);
     feedPipe.rotation.z = Math.PI / 2;
+    feedPipe.scale.set(1.25, 1.0, 1.25);
     feedPipe.position.set(-2.45, 0.17, -2.2);
+    feedPipe.renderOrder = 4;
     const venturi = new THREE.Mesh(venturiGeo, brassMat);
     venturi.rotation.z = Math.PI / 2;
     venturi.position.set(-2.42, 0.17, -2.2);
@@ -2896,18 +3428,42 @@ export class AgriSceneManager {
     this.fertigationGroup.add(
       skidShadow,
       skidTray,
+      this.tankALiquidMesh,
+      this.tankATopMesh,
       tankA,
       capA,
+      this.tankBLiquidMesh,
+      this.tankBTopMesh,
       tankB,
       capB,
+      doseATube,
+      doseBTube,
       filter,
       solenoid,
+      feedWater,
       feedPipe,
       venturi,
       gauge,
       co2Tank,
       co2Valve,
       co2Beacon,
+    );
+    this.disposables.push(
+      tankALiquidGeo,
+      tankALiquidMat,
+      tankBLiquidMat,
+      tankTopGeo,
+      tankATopMat,
+      tankBTopMat,
+      clearFeedShellMat,
+      this.feedFlowTex,
+      this.feedFlowMat,
+      doseAGeo,
+      doseBGeo,
+      doseBeadGeo,
+      doseAMat,
+      doseBMat,
+      feedWaterGeo,
     );
     this.polyhouseGroup.add(this.fertigationGroup);
     this.disposables.push(
@@ -3142,6 +3698,7 @@ export class AgriSceneManager {
       roughness: 0.85,
       metalness: 0.08,
     });
+    this.curbMatRef = curbMat;
     const curbLongGeo = new THREE.BoxGeometry(padHalfW * 2 + 0.12, 0.05, 0.1);
     const curbSideGeo = new THREE.BoxGeometry(0.1, 0.05, padHalfD * 2);
     [-padHalfD, padHalfD].forEach((cz) => {
@@ -3174,11 +3731,31 @@ export class AgriSceneManager {
     propsGroup.add(cisternShadow);
 
     const plinthGeo = new THREE.CylinderGeometry(0.42, 0.45, 0.08, 18);
-    const cisternGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.92, 20);
-    const cisternMat = new THREE.MeshStandardMaterial({
-      color: 0x164a46,
-      roughness: 0.46,
-      metalness: 0.14,
+    const cisternGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.92, 24);
+    const cisternMat = new THREE.MeshPhysicalMaterial({
+      color: 0xdffaf6,
+      roughness: 0.1,
+      metalness: 0.04,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.08,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+    });
+    const cisternWaterGeo = new THREE.CylinderGeometry(0.335, 0.335, 0.88, 22);
+    this.cisternWaterMat = new THREE.MeshPhysicalMaterial({
+      color: 0x0ea5e9,
+      emissive: 0x0369a1,
+      emissiveIntensity: 0.34,
+      roughness: 0.1,
+      transparent: true,
+      opacity: 0.72,
+    });
+    const cisternTopGeo = new THREE.CircleGeometry(0.334, 24);
+    const cisternTopMat = new THREE.MeshBasicMaterial({
+      color: 0x99f6e4,
+      transparent: true,
+      opacity: 0.78,
     });
     const cisternRibGeo = new THREE.TorusGeometry(0.365, 0.014, 8, 22);
     const hatchGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.04, 14);
@@ -3187,6 +3764,14 @@ export class AgriSceneManager {
       color: 0x94a3b8,
       roughness: 0.32,
       metalness: 0.84,
+    });
+    const clearPipeMat = new THREE.MeshPhysicalMaterial({
+      color: 0xe2f9f5,
+      roughness: 0.1,
+      clearcoat: 0.95,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
     });
     const sightGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.68, 8);
     const sightMat = new THREE.MeshPhysicalMaterial({
@@ -3198,16 +3783,50 @@ export class AgriSceneManager {
 
     const plinth = new THREE.Mesh(plinthGeo, curbMat);
     plinth.position.set(cisternX, 0.04, cisternZ);
+
+    this.cisternWaterMesh = new THREE.Mesh(cisternWaterGeo, this.cisternWaterMat);
+    this.cisternWaterMesh.position.set(cisternX, 0.52, cisternZ);
+    this.cisternWaterMesh.renderOrder = 2;
+    this.cisternWaterTop = new THREE.Mesh(cisternTopGeo, cisternTopMat);
+    this.cisternWaterTop.rotation.x = -Math.PI / 2;
+    this.cisternWaterTop.position.set(cisternX, 0.96, cisternZ);
+    this.cisternWaterTop.renderOrder = 3;
+
     const cistern = new THREE.Mesh(cisternGeo, cisternMat);
     cistern.position.set(cisternX, 0.54, cisternZ);
-    cistern.castShadow = true;
-    cistern.receiveShadow = true;
+    cistern.renderOrder = 4;
     const hatch = new THREE.Mesh(hatchGeo, curbMat);
     hatch.position.set(cisternX, 1.02, cisternZ);
     const boosterPump = new THREE.Mesh(boosterGeo, steelMat);
     boosterPump.rotation.z = Math.PI / 2;
     boosterPump.position.set(cisternX - 0.36, 0.14, cisternZ + 0.34);
-    propsGroup.add(plinth, cistern, hatch, boosterPump);
+    propsGroup.add(plinth, this.cisternWaterMesh, this.cisternWaterTop, cistern, hatch, boosterPump);
+
+    // Rising bubbles inside transparent rainwater cistern
+    const cBubbleGeo = new THREE.SphereGeometry(0.016, 6, 6);
+    const cBubbleMat = new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.78,
+    });
+    for (let cb = 0; cb < 10; cb++) {
+      const bm = new THREE.Mesh(cBubbleGeo, cBubbleMat);
+      const angle = (cb / 10) * Math.PI * 2;
+      const radius = 0.08 + (cb % 3) * 0.08;
+      bm.position.set(
+        cisternX + Math.cos(angle) * radius,
+        0.18,
+        cisternZ + Math.sin(angle) * radius,
+      );
+      bm.renderOrder = 3;
+      propsGroup.add(bm);
+      this.cisternBubbles.push({
+        mesh: bm,
+        angle,
+        radius,
+        phase: (cb * 0.17) % 1,
+      });
+    }
 
     [0.28, 0.54, 0.8].forEach((ry) => {
       const rib = new THREE.Mesh(cisternRibGeo, curbMat);
@@ -3221,14 +3840,94 @@ export class AgriSceneManager {
     this.cisternSightMesh = sightTube;
     propsGroup.add(sightTube);
 
-    const downspoutCurve = new THREE.CatmullRomCurve3([
+    // Transparent roof gutter downspout with streaming rain core & droplets
+    this.downspoutCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(POLY_W + 0.03, POLY_H - 0.04, cisternZ),
       new THREE.Vector3(POLY_W + 0.35, POLY_H - 0.18, cisternZ),
       new THREE.Vector3(cisternX - 0.08, 1.02, cisternZ),
     ]);
-    const downspoutGeo = new THREE.TubeGeometry(downspoutCurve, 12, 0.022, 8, false);
-    const downspout = new THREE.Mesh(downspoutGeo, steelMat);
-    propsGroup.add(downspout);
+    const downspoutGeo = new THREE.TubeGeometry(this.downspoutCurve, 16, 0.026, 10, false);
+    const downspoutWaterGeo = new THREE.TubeGeometry(this.downspoutCurve, 16, 0.017, 8, false);
+    this.downspoutFlowTex = createPipeFlowTexture(anisotropy, false);
+    this.downspoutFlowTex.repeat.set(4, 1);
+    this.downspoutWaterMat = new THREE.MeshPhysicalMaterial({
+      color: 0x38bdf8,
+      map: this.downspoutFlowTex,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.4,
+      roughness: 0.1,
+      transparent: true,
+      opacity: 0.2,
+    });
+    const downspoutWater = new THREE.Mesh(downspoutWaterGeo, this.downspoutWaterMat);
+    downspoutWater.renderOrder = 3;
+    const downspout = new THREE.Mesh(downspoutGeo, clearPipeMat);
+    downspout.renderOrder = 4;
+    propsGroup.add(downspoutWater, downspout);
+
+    const dsDropGeo = new THREE.SphereGeometry(0.016, 6, 6);
+    const dsDropMat = new THREE.MeshBasicMaterial({
+      color: 0xbae6fd,
+      transparent: true,
+      opacity: 0.9,
+    });
+    for (let i = 0; i < 6; i++) {
+      const dm = new THREE.Mesh(dsDropGeo, dsDropMat);
+      dm.renderOrder = 3;
+      propsGroup.add(dm);
+      this.downspoutDrops.push({ mesh: dm, phase: i / 6 });
+    }
+
+    // Transparent booster discharge line feeding irrigation water into polyhouse pad edge
+    this.boosterCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(cisternX - 0.44, 0.14, cisternZ + 0.34),
+      new THREE.Vector3(POLY_W + 0.16, 0.14, cisternZ + 0.34),
+      new THREE.Vector3(POLY_W - 0.05, 0.08, cisternZ + 0.34),
+    ]);
+    const boosterPipeGeo = new THREE.TubeGeometry(this.boosterCurve, 12, 0.022, 8, false);
+    const boosterWaterGeo = new THREE.TubeGeometry(this.boosterCurve, 12, 0.014, 8, false);
+    this.boosterFlowTex = createPipeFlowTexture(anisotropy, false);
+    this.boosterFlowTex.repeat.set(3, 1);
+    this.boosterFlowMat = new THREE.MeshPhysicalMaterial({
+      color: 0x5eead4,
+      map: this.boosterFlowTex,
+      emissive: 0x0d9488,
+      emissiveIntensity: 0.45,
+      roughness: 0.1,
+      transparent: true,
+      opacity: 0.88,
+    });
+    const boosterPipe = new THREE.Mesh(boosterPipeGeo, clearPipeMat);
+    boosterPipe.renderOrder = 4;
+    const boosterWater = new THREE.Mesh(boosterWaterGeo, this.boosterFlowMat);
+    boosterWater.renderOrder = 3;
+    propsGroup.add(boosterWater, boosterPipe);
+
+    for (let i = 0; i < 4; i++) {
+      const bp = new THREE.Mesh(dsDropGeo, dsDropMat);
+      bp.renderOrder = 3;
+      propsGroup.add(bp);
+      this.boosterPulses.push({ mesh: bp, phase: i / 4 });
+    }
+
+    this.disposables.push(
+      cisternWaterGeo,
+      this.cisternWaterMat,
+      cisternTopGeo,
+      cisternTopMat,
+      clearPipeMat,
+      cBubbleGeo,
+      cBubbleMat,
+      downspoutWaterGeo,
+      this.downspoutFlowTex,
+      this.downspoutWaterMat,
+      dsDropGeo,
+      dsDropMat,
+      boosterPipeGeo,
+      boosterWaterGeo,
+      this.boosterFlowTex,
+      this.boosterFlowMat,
+    );
 
     // 3. Monocrystalline Solar PV Microgrid Array + DC Conduit & Finned NEMA-4X Inverter (exterior rear-right)
     const pvCanvas = document.createElement('canvas');
@@ -3329,7 +4028,11 @@ export class AgriSceneManager {
       [6.1, 0.1, 0.94],
       [5.8, 2.8, 1.1],
     ];
-    const realisticTrees = buildRealisticTreesInstanced(treeCoords, this.disposables);
+    const realisticTrees = buildRealisticTreesInstanced(
+      treeCoords,
+      this.disposables,
+      this.renderer.capabilities.getMaxAnisotropy(),
+    );
     this.treeWindUniform = realisticTrees.windUniform;
     propsGroup.add(realisticTrees.group);
     this.rootGroup.add(propsGroup);
@@ -3743,6 +4446,8 @@ export class AgriSceneManager {
       this.activeEnvPhase = nextEnvPhase;
       this.scene.environment = this.envMaps[nextEnvPhase];
     }
+    this.lastSunDayFactor = sunDayFactor;
+    this.lastIsDay = isDay;
     if (this.scene.environment) {
       this.scene.environmentIntensity = (isDay ? 0.56 + sunDayFactor * 0.32 : 0.38) * shadeFactor * weatherDim;
     }
@@ -3806,11 +4511,55 @@ export class AgriSceneManager {
         ? 0.22
         : 0.56;
 
-    // Exterior Rainwater Cistern sight-gauge & Solar PV Inverter status LED
+    // Exterior Rainwater Cistern internal water column, sight-gauge & Solar PV Inverter status LED
+    const levelFrac = THREE.MathUtils.clamp(this.physics.cisternLevelPct / 100, 0.08, 1.0);
     if (this.cisternSightMesh) {
-      const levelFrac = THREE.MathUtils.clamp(this.physics.cisternLevelPct / 100, 0.08, 1.0);
       this.cisternSightMesh.scale.y = levelFrac;
       this.cisternSightMesh.position.y = 0.2 + 0.34 * levelFrac;
+    }
+    if (this.cisternWaterMesh && this.cisternWaterTop) {
+      const waterH = 0.88 * levelFrac;
+      this.cisternWaterMesh.scale.y = levelFrac;
+      this.cisternWaterMesh.position.y = 0.08 + waterH * 0.5;
+      this.cisternWaterTop.position.y = 0.08 + waterH;
+    }
+    if (this.sumpWaterMesh) {
+      const sumpFrac = THREE.MathUtils.clamp(this.physics.subsoilVwc / 45, 0.25, 0.96);
+      this.sumpWaterMesh.scale.y = sumpFrac;
+      this.sumpWaterMesh.position.y = 0.015 + 0.19 * sumpFrac * 0.5;
+    }
+    if (this.tankALiquidMesh && this.tankBLiquidMesh && this.tankATopMesh && this.tankBTopMesh) {
+      const fertFrac = THREE.MathUtils.clamp(0.45 + levelFrac * 0.45, 0.35, 0.92);
+      const colH = 0.38 * fertFrac;
+      this.tankALiquidMesh.scale.y = fertFrac;
+      this.tankBLiquidMesh.scale.y = fertFrac;
+      this.tankALiquidMesh.position.y = 0.03 + colH * 0.5;
+      this.tankBLiquidMesh.position.y = 0.03 + colH * 0.5;
+      this.tankATopMesh.position.y = 0.03 + colH;
+      this.tankBTopMesh.position.y = 0.03 + colH;
+    }
+    if (this.dripFlowMat) {
+      this.dripFlowMat.opacity = this.physics.irrigationActive ? 0.9 : 0.32;
+      this.dripFlowMat.emissiveIntensity = this.physics.irrigationActive ? 0.48 : 0.08;
+    }
+    if (this.manifoldFlowMat) {
+      this.manifoldFlowMat.opacity = this.physics.irrigationActive ? 0.9 : 0.34;
+      this.manifoldFlowMat.emissiveIntensity = this.physics.irrigationActive ? 0.45 : 0.08;
+    }
+    if (this.feedFlowMat) {
+      this.feedFlowMat.opacity = this.physics.irrigationActive ? 0.9 : 0.3;
+      this.feedFlowMat.emissiveIntensity = this.physics.irrigationActive ? 0.45 : 0.08;
+    }
+    if (this.boosterFlowMat) {
+      this.boosterFlowMat.opacity = this.physics.irrigationActive ? 0.9 : 0.28;
+      this.boosterFlowMat.emissiveIntensity = this.physics.irrigationActive ? 0.45 : 0.08;
+    }
+    if (this.sumpHeaderFlowMat) {
+      this.sumpHeaderFlowMat.opacity = this.physics.irrigationActive ? 0.88 : 0.28;
+    }
+    if (this.downspoutWaterMat) {
+      this.downspoutWaterMat.opacity = isRaining ? 0.86 : 0.14;
+      this.downspoutWaterMat.emissiveIntensity = isRaining ? 0.45 : 0.04;
     }
     if (this.pvLedMat) {
       this.pvLedMat.color.setHex(
@@ -4151,9 +4900,27 @@ export class AgriSceneManager {
       this.resetCamera();
       return;
     }
+    if (preset === 'warehouse-inside') {
+      this.camTargetLook.set(WAREHOUSE_POS.x - 0.15, WAREHOUSE_POS.y + 1.85, WAREHOUSE_POS.z - 1.85);
+      this.camTargetPos.set(WAREHOUSE_POS.x + 1.45, WAREHOUSE_POS.y + 2.35, WAREHOUSE_POS.z + 3.15);
+      this.camAnimating = true;
+      return;
+    }
+    if (preset === 'warehouse') {
+      this.camTargetLook.set(WAREHOUSE_POS.x + 0.4, WAREHOUSE_POS.y + 2.2, WAREHOUSE_POS.z + 0.8);
+      this.camTargetPos.set(WAREHOUSE_POS.x + 3.8, WAREHOUSE_POS.y + 5.6, WAREHOUSE_POS.z + 15.6);
+      this.camAnimating = true;
+      return;
+    }
+    if (preset === 'weather') {
+      this.camTargetLook.set(4.85, 0.25, 3.25);
+      this.camTargetPos.set(6.95, 1.95, 7.35);
+      this.camAnimating = true;
+      return;
+    }
     if (preset === 'interior') {
-      this.camTargetLook.set(0, 0.72, -1.35);
-      this.camTargetPos.set(0, 1.08, 2.22);
+      this.camTargetLook.set(0, 0.78, -0.55);
+      this.camTargetPos.set(0, 1.15, 2.52);
       this.camAnimating = true;
       return;
     }
@@ -4557,6 +5324,120 @@ export class AgriSceneManager {
       item.rippleMat.opacity = Math.max(0, 0.58 * (1 - rippleT));
     }
 
+    // Transparent pipe & tank animated water flow (scales with live flow rate, rain, and drainage)
+    const pipePlaying = this.simState.isPlaying;
+    const isIrrigatingNow = this.physics.irrigationActive;
+    const pipeFlowVel = pipePlaying && isIrrigatingNow ? (0.65 + (this.simState.flow / 2.4) * 1.15) * delta : 0;
+    if (this.dripFlowTex && pipeFlowVel > 0) {
+      this.dripFlowTex.offset.y -= pipeFlowVel;
+    }
+    if (this.manifoldFlowTex && pipeFlowVel > 0) {
+      this.manifoldFlowTex.offset.y -= pipeFlowVel * 0.85;
+    }
+    if (this.feedFlowTex && pipeFlowVel > 0) {
+      this.feedFlowTex.offset.y += pipeFlowVel * 0.9;
+    }
+    if (this.boosterFlowTex && pipeFlowVel > 0) {
+      this.boosterFlowTex.offset.x += pipeFlowVel * 0.95;
+    }
+
+    // Glowing water pulses moving inside lateral drip lines (-z manifold -> +z end)
+    for (let i = 0; i < this.pipeFlowPulses.length; i++) {
+      const pp = this.pipeFlowPulses[i];
+      pp.mesh.visible = isIrrigatingNow;
+      if (!isIrrigatingNow) continue;
+      const pt = (elapsed * (0.45 + (this.simState.flow / 5) * 0.65) + pp.phase) % 1;
+      pp.mesh.position.z = -2.14 + pt * 4.24;
+    }
+
+    // Glowing water pulses moving across rear header manifold (x = -2.36 -> +2.36)
+    for (let i = 0; i < this.manifoldPulses.length; i++) {
+      const mp = this.manifoldPulses[i];
+      mp.mesh.visible = isIrrigatingNow;
+      if (!isIrrigatingNow) continue;
+      const mt = (elapsed * (0.38 + (this.simState.flow / 5) * 0.5) + mp.phase) % 1;
+      mp.mesh.position.x = -2.3 + mt * 4.6;
+    }
+
+    // Fertigation A/B dosing pulses drawn from clear tanks into solenoid/manifold
+    for (let i = 0; i < this.doseFlowPulses.length; i++) {
+      const dp = this.doseFlowPulses[i];
+      dp.mesh.visible = isIrrigatingNow && this.fertigationGroup.visible;
+      if (!dp.mesh.visible) continue;
+      const dt = (elapsed * (0.55 + (this.simState.flow / 5) * 0.6) + dp.phase) % 1;
+      dp.curve.getPoint(dt, dp.mesh.position);
+    }
+
+    // Rainwater downspout streaming drops (visible whenever raining)
+    const isRainingNow = this.physics.climate.rainMmHr > 0;
+    if (this.downspoutFlowTex && pipePlaying && isRainingNow) {
+      this.downspoutFlowTex.offset.x -= delta * 2.1;
+    }
+    if (this.downspoutCurve) {
+      for (let i = 0; i < this.downspoutDrops.length; i++) {
+        const dd = this.downspoutDrops[i];
+        dd.mesh.visible = isRainingNow;
+        if (!isRainingNow) continue;
+        const dt = (elapsed * 1.1 + dd.phase) % 1;
+        this.downspoutCurve.getPoint(dt, dd.mesh.position);
+      }
+    }
+
+    // Exterior booster discharge pulses feeding water from cistern into polyhouse
+    if (this.boosterCurve) {
+      for (let i = 0; i < this.boosterPulses.length; i++) {
+        const bp = this.boosterPulses[i];
+        bp.mesh.visible = isIrrigatingNow;
+        if (!isIrrigatingNow) continue;
+        const bt = (elapsed * 0.9 + bp.phase) % 1;
+        this.boosterCurve.getPoint(bt, bp.mesh.position);
+      }
+    }
+
+    // Rising bubbles inside exterior transparent rainwater cistern
+    const cisternLevelFrac = THREE.MathUtils.clamp(this.physics.cisternLevelPct / 100, 0.08, 1.0);
+    const cisternWaterH = 0.88 * cisternLevelFrac;
+    const cisternActive = isRainingNow || isIrrigatingNow;
+    for (let i = 0; i < this.cisternBubbles.length; i++) {
+      const cb = this.cisternBubbles[i];
+      cb.mesh.visible = cisternActive;
+      if (!cisternActive) continue;
+      const bt = (elapsed * (isRainingNow ? 1.25 : 0.72) + cb.phase) % 1;
+      cb.mesh.position.y = 0.11 + bt * Math.max(0.08, cisternWaterH - 0.05);
+      cb.mesh.position.x = POLY_W + 0.82 + Math.cos(cb.angle + elapsed * 0.7) * cb.radius;
+      cb.mesh.position.z = 0.85 + Math.sin(cb.angle + elapsed * 0.7) * cb.radius;
+    }
+
+    // Subtle shimmer on cistern water meniscus when active
+    if (this.cisternWaterTop && cisternActive) {
+      this.cisternWaterTop.position.y =
+        0.08 + cisternWaterH + Math.sin(elapsed * 4.2) * (isRainingNow ? 0.008 : 0.003);
+    }
+
+    // NFT sump reservoir internal rising bubbles
+    const sumpActive = this.simState.modelId === 'hydroponic-nft' && isIrrigatingNow;
+    for (let i = 0; i < this.sumpBubbles.length; i++) {
+      const sb = this.sumpBubbles[i];
+      sb.mesh.visible = sumpActive;
+      if (!sumpActive) continue;
+      const st = (elapsed * 1.15 + sb.phase) % 1;
+      sb.mesh.position.y = 0.04 + st * 0.14;
+      sb.mesh.position.x = sb.bx + Math.sin(elapsed * 3.0 + i) * 0.015;
+    }
+
+    // Subsurface French drain tile moving water texture & outlet pulses
+    const isDraining = this.physics.drainageMmHr > 0.05 && this.drainPipesGroup.visible;
+    if (this.drainFlowTex && pipePlaying && isDraining) {
+      this.drainFlowTex.offset.y -= delta * (0.4 + Math.min(2.2, this.physics.drainageMmHr * 1.1));
+    }
+    for (let i = 0; i < this.drainPulses.length; i++) {
+      const dp = this.drainPulses[i];
+      dp.mesh.visible = isDraining;
+      if (!isDraining) continue;
+      const dt = (elapsed * (0.35 + Math.min(1.5, this.physics.drainageMmHr * 0.6)) + dp.phase) % 1;
+      dp.mesh.position.z = -SLAB_D * 0.48 + dt * (SLAB_D * 0.96);
+    }
+
     // Subsurface capillary infiltration droplets descending through wetting bulb
     if (this.infiltrationGroup.visible) {
       const infSpeed = 0.42 + (this.simState.flow / 2.4) * 0.55;
@@ -4832,6 +5713,170 @@ export class AgriSceneManager {
       this.windVaneRotor.rotation.y = Math.sin(elapsed * gustFreq) * 0.34 + 0.35;
     }
 
+    // Photorealism upgrade: puddles, ripples, gauge needles, wild grass sway & live rain wetness
+    if (this.realismRig) {
+      const clim = this.physics.climate;
+      this.realismRig.update(delta, elapsed, {
+        rainMmHr: clim.rainMmHr,
+        irrigationActive: this.physics.irrigationActive,
+        flowLph: this.simState.flow,
+        windMs: clim.windMs ?? 2.2,
+        sunDayFactor: this.lastSunDayFactor,
+        isDay: this.lastIsDay,
+        fansActive: clim.fansActive,
+        ventOpen: clim.ventOpen,
+        showPolyhouse: this.polyhouseGroup.visible,
+        isOpenFurrow: this.simState.modelId === 'open-furrow',
+        isPlaying: this.simState.isPlaying,
+      });
+      const wet = this.realismRig.getWetness();
+      if (this.gravelMatRef) {
+        this.gravelMatRef.roughness = 0.94 - wet * 0.58;
+        const gMul = 0.78 - wet * 0.24;
+        this.gravelMatRef.color.setRGB(gMul, gMul + 0.02, gMul + 0.01);
+      }
+      if (this.swaleMatRef) {
+        this.swaleMatRef.roughness = 0.95 - wet * 0.62;
+        const sMul = 0.6 - wet * 0.22;
+        this.swaleMatRef.color.setRGB(sMul, sMul + 0.02, sMul + 0.01);
+      }
+      if (this.curbMatRef) {
+        this.curbMatRef.roughness = 0.88 - wet * 0.48;
+        const cMul = 0.68 - wet * 0.2;
+        this.curbMatRef.color.setRGB(cMul, cMul + 0.02, cMul + 0.01);
+      }
+      if (this.soilGroundMatRef) {
+        this.soilGroundMatRef.roughness = 0.94 - wet * 0.34;
+        const soilTint =
+          this.simState.soilType === 'sandy-loam'
+            ? [1.06, 1.0, 0.9]
+            : this.simState.soilType === 'clay-loam'
+              ? [1.04, 0.93, 0.89]
+              : [1.0, 1.0, 0.98];
+        const wDark = 1.0 - wet * 0.16;
+        this.soilGroundMatRef.color.setRGB(
+          soilTint[0] * wDark,
+          soilTint[1] * wDark,
+          soilTint[2] * wDark,
+        );
+      }
+    }
+
+    // Live procedural Web Audio ambience (no-op while muted)
+    this.farmAmbience.update(
+      {
+        windMs: this.physics.climate.windMs ?? 2.2,
+        rainMmHr: this.physics.climate.rainMmHr,
+        irrigationActive: this.physics.irrigationActive,
+        fansActive: this.physics.climate.fansActive,
+        flowLph: this.simState.flow,
+        isPlaying: this.simState.isPlaying,
+      },
+      elapsed,
+    );
+
+    // Shared mechanistic agronomy metrics (including farmer maintenance checklist effect)
+    const maintDoneCount = this.warehouseState.maintenance.filter((t) => t.completed).length;
+    const adv = computeAdvancedAgronomy(
+      this.physics,
+      this.simState,
+      this.scientificOverlays.faultMode,
+      maintDoneCount,
+    );
+
+    // Next-gen 3D scientific overlays: cloud shadows, thermal ribbon, pipe PSI, soil slice & fault beacon
+    if (this.scientificRig) {
+      this.scientificRig.update(delta, elapsed, {
+        cloudCoverPct: this.physics.climate.cloudCoverPct,
+        windMs: this.physics.climate.windMs ?? 2.2,
+        isDay: this.lastIsDay,
+        sunDayFactor: this.lastSunDayFactor,
+        padSideTempC: this.physics.climate.padSideTempC,
+        fanSideTempC: this.physics.climate.fanSideTempC,
+        loamVwc: this.physics.loamVwc,
+        ecDsM: this.physics.ecDsM,
+        irrigationActive: this.physics.irrigationActive,
+        soilDepthM: Math.max(0.55, this.currentSoilTotalDepth),
+        isOpenFurrow: this.simState.modelId === 'open-furrow',
+        isNft: this.simState.modelId === 'hydroponic-nft',
+        isPlaying: this.simState.isPlaying,
+        options: this.scientificOverlays,
+        metrics: adv,
+      });
+    }
+
+    if (this.warehouseRig) {
+      this.warehouseRig.update(
+        delta,
+        elapsed,
+        this.warehouseState,
+        this.lastIsDay,
+        this.simState.isPlaying,
+      );
+    }
+
+    if (this.ceaEcologyRig) {
+      this.ceaEcologyRig.update({
+        rainMmHr: this.physics.climate.rainMmHr,
+        drainageMmHr: this.physics.drainageMmHr,
+        infiltrationMmHr: this.physics.infiltrationMmHr,
+        leachatePct: adv.leachatePct,
+        ecDsM: this.physics.ecDsM,
+        parUmol: this.physics.climate.parUmol,
+        dliMolSqM: this.physics.climate.dliMolSqM,
+        solarWm2: this.physics.climate.solarWm2,
+        tempC: this.physics.climate.tempC,
+        rhPct: this.physics.climate.rhPct,
+        vpdKpa: this.physics.climate.vpdKpa,
+        windMs: this.physics.climate.windMs ?? 2.0,
+        difC: adv.difC,
+        fruitSetPct: adv.fruitSetPct,
+        pestRiskPct: adv.pestRiskPct,
+        growthProgress: this.physics.growthProgress,
+        irrigationActive: this.physics.irrigationActive,
+        fansActive: this.physics.climate.fansActive,
+        hafActive: this.physics.climate.hafActive,
+        isOpenFurrow: this.simState.modelId === 'open-furrow',
+        isNft: this.simState.modelId === 'hydroponic-nft',
+        isDay: this.lastIsDay,
+        isPlaying: this.simState.isPlaying,
+        showPolyhouse: this.polyhouseGroup.visible,
+        delta,
+        elapsed,
+      });
+    }
+
+    if (this.caretakerRig) {
+      const mx =
+        (this.pressedKeys.has('KeyD') || this.pressedKeys.has('ArrowRight') ? 1 : 0) -
+        (this.pressedKeys.has('KeyA') || this.pressedKeys.has('ArrowLeft') ? 1 : 0);
+      const mz =
+        (this.pressedKeys.has('KeyS') || this.pressedKeys.has('ArrowDown') ? 1 : 0) -
+        (this.pressedKeys.has('KeyW') || this.pressedKeys.has('ArrowUp') ? 1 : 0);
+
+      this.caretakerRig.update({
+        delta,
+        elapsed,
+        mode: this.caretakerMode,
+        activeTaskId: this.caretakerTaskId,
+        manualMoveX: mx,
+        manualMoveZ: mz,
+        isOpenFurrow: this.simState.modelId === 'open-furrow',
+        isPlaying: this.simState.isPlaying,
+      });
+
+      if (this.caretakerFollow && !this.camAnimating) {
+        this.caretakerRig.getWorldPosition(_vec3A);
+        const lerpF = 1 - Math.exp(-3.6 * delta);
+        this.controls.target.x += (_vec3A.x - this.controls.target.x) * lerpF;
+        this.controls.target.y += (0.85 - this.controls.target.y) * lerpF;
+        this.controls.target.z += (_vec3A.z - this.controls.target.z) * lerpF;
+        this.camera.position.x += (_vec3A.x + 1.55 - this.camera.position.x) * lerpF;
+        this.camera.position.y += (1.72 - this.camera.position.y) * lerpF;
+        this.camera.position.z += (_vec3A.z + 2.45 - this.camera.position.z) * lerpF;
+      }
+    }
+
     if (this.container.clientWidth >= 10 && this.container.clientHeight >= 10) {
       if (this.composer && !this.isSoftwareGl) {
         try {
@@ -4852,11 +5897,37 @@ export class AgriSceneManager {
     }
   };
 
+  public setAudioEnabled(enabled: boolean): boolean {
+    return this.farmAmbience.setEnabled(enabled);
+  }
+
+  public setScientificOverlays(opts: ScientificOverlayOptions) {
+    this.scientificOverlays = opts;
+  }
+
+  public setWarehouseState(state: WarehouseState) {
+    this.warehouseState = state;
+  }
+
+  public setCaretakerCallbacks(cbs: {
+    onPhaseChange?: (phase: 'idle' | 'walking' | 'working', progress: number) => void;
+    onTaskComplete?: (taskId: Exclude<CaretakerTaskId, 'idle'>) => void;
+  }) {
+    this.caretakerCallbacks = cbs;
+  }
+
+  public setCaretakerState(mode: CaretakerMode, taskId: CaretakerTaskId, follow: boolean) {
+    this.caretakerMode = mode;
+    this.caretakerTaskId = taskId;
+    this.caretakerFollow = follow;
+  }
+
   public dispose() {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.resizeObserver.disconnect();
+    this.farmAmbience.dispose();
 
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointerdown', this.handlePointerDown);
@@ -4864,6 +5935,8 @@ export class AgriSceneManager {
     dom.removeEventListener('pointermove', this.handlePointerMove);
     dom.removeEventListener('pointerleave', this.handlePointerLeave);
     dom.removeEventListener('webglcontextlost', this.handleContextLost);
+    window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keyup', this.handleKeyUp);
 
     this.controls.dispose();
     this.disableComposer();

@@ -18,7 +18,14 @@ export type WeatherId = 'clear' | 'cloudy' | 'rain' | 'hot-wind';
 
 export type ClimateProfileId = 'balanced' | 'propagation' | 'cool-dry';
 
-export type CameraPreset = 'isometric' | 'profile' | 'topdown' | 'interior';
+export type CameraPreset =
+  | 'isometric'
+  | 'profile'
+  | 'topdown'
+  | 'interior'
+  | 'weather'
+  | 'warehouse'
+  | 'warehouse-inside';
 
 export type HealthState = 'OPTIMAL' | 'OVER-SATURATED' | 'DRY STRESS';
 
@@ -153,6 +160,7 @@ export interface PhysicsSnapshot {
   daysAfterTransplant: number;
   gddAccum: number; // Cumulative Growing Degree Days (°C·day above crop base temp)
   rainHarvestLiters: number; // Cumulative roof rainwater harvested into exterior tank
+  cisternRefillLiters?: number; // Manual reserve water added via Refill Tank action
   cropStage: CropStageId;
   cropStageLabel: string;
   growthProgress: number; // 0..1 across full crop cycle

@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { computeProbeReadings, FARM_MODEL_PRESETS } from '../data/agronomyData';
+import { useEffect, useMemo, useState } from 'react';
+import { computeProbeReadings, FARM_MODEL_PRESETS, getLiveActionAlert } from '../data/agronomyData';
 import { CULTIVATION_PLANS, parseStageTargetEc } from '../simulation/cropCultivation';
 import { buildSoilRetentionCurvePoints, SOIL_PROFILES } from '../simulation/soilPhysics';
 import {
@@ -83,8 +83,12 @@ export function LabControlsCard({
 }: LabControlsCardProps) {
   const [chartTab, setChartTab] = useState<'moisture' | 'climate' | 'balance' | 'curve'>('moisture');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  useEffect(() => {
+    setHoverIdx(null);
+  }, [simState.modelId, simState.soilType]);
   const profile = SOIL_PROFILES[simState.soilType];
   const isNft = simState.modelId === 'hydroponic-nft';
+  const isOpenField = simState.modelId === 'open-furrow';
   const preset =
     FARM_MODEL_PRESETS.find((p) => p.id === simState.modelId) ?? FARM_MODEL_PRESETS[0];
   const calendar = CULTIVATION_PLANS[simState.modelId];
@@ -261,37 +265,7 @@ export function LabControlsCard({
         { label: 'Subsoil', vwc: physics.subsoilVwc },
       ];
 
-  const liveActionNote = isNft
-    ? simState.fertigationMode === 'flush'
-      ? `Flushing channels at 0.35 dS/m (root salinity ${physics.ecDsM} dS/m).`
-      : simState.dripMode === 'auto'
-        ? physics.irrigationActive
-          ? `Pump ON (${physics.loamVwc}%) — refilling root mat to 42.5%.`
-          : physics.pulsePhase === 'pulse-soak'
-            ? `Pulse soak rest (${physics.loamVwc}%) — resuming next 10m cycle.`
-            : `Pump STANDBY (${physics.loamVwc}%) — resumes below ${physics.autoTriggerVwc}%.`
-        : simState.dripMode === 'off'
-          ? `Pump OFF (${physics.loamVwc}%) — switch to Auto before roots dry.`
-          : `Closed film circulating (${physics.loamVwc}% · EC ${physics.ecDsM} dS/m) with zero runoff.`
-    : simState.fertigationMode === 'flush'
-      ? `Salt flush active (0.35 dS/m) — leaching excess salts (${physics.topsoilEc}→${physics.loamEc} dS/m).`
-      : physics.healthState === 'DRY STRESS'
-        ? `Alert: Root moisture low (${physics.loamVwc}% vs ${profile.pwpPct}% min) — set Watering to On or Auto.`
-        : physics.rootOxygenPct < 55
-          ? `Alert: Root pore O₂ low (${physics.rootOxygenPct}%) — pause watering so roots breathe.`
-          : physics.healthState === 'OVER-SATURATED' || physics.drainageMmHr > 0.6
-            ? `Alert: Losing ${physics.drainageMmHr} mm/h (${physics.leachedNitrateG}g N) — enable Auto or Pulse 10/20m.`
-            : physics.calciumStatus === 'High Salt'
-              ? `Alert: High root EC (${physics.ecDsM} dS/m) — switch Fertigation to Flush to protect roots.`
-              : physics.calciumStatus === 'Low Ca Flow'
-                ? `Alert: Low Ca flow — open fans gently to avoid tipburn.`
-                : physics.pulsePhase === 'pulse-soak'
-                  ? `Pulse soak (${physics.loamVwc}%) — capillary spread active before next 10m pulse.`
-                  : simState.dripMode === 'auto'
-                    ? physics.irrigationActive
-                      ? `Auto irrigating (${physics.loamVwc}%) toward ${profile.fcPct}% ideal.`
-                      : `Auto standby at ${physics.loamVwc}% (trigger ${physics.autoTriggerVwc}%) — O₂ ${physics.rootOxygenPct}%.`
-                    : `On target (${physics.loamVwc}% vs ${profile.fcPct}% ideal · O₂ ${physics.rootOxygenPct}%) — test Pulse or Feed EC.`;
+  const liveActionAlert = getLiveActionAlert(physics, simState);
 
   const pts = physics.history;
   const maxY = 55;
@@ -316,6 +290,30 @@ export function LabControlsCard({
       })
       .join(' ');
   };
+  const buildTimeAlignedPath = <T extends { t: number }>(
+    arr: T[],
+    pick: (p: T) => number,
+    domainSpan?: number,
+  ) => {
+    if (arr.length === 0) return '';
+    if (arr.length === 1) {
+      const y = pick(arr[0]).toFixed(1);
+      return `M0,${y} L${chartW},${y}`;
+    }
+    const t0 = arr[0].t;
+    const span = Math.max(0.01, domainSpan ?? arr[arr.length - 1].t - t0);
+    return arr
+      .map((p, idx) => {
+        const x = Math.max(0, Math.min(chartW, ((p.t - t0) / span) * chartW));
+        const y = pick(p);
+        return `${idx === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(' ');
+  };
+  const liveSpan = pts.length > 1 ? pts[pts.length - 1].t - pts[0].t : 0;
+  const basePts = baseline?.historySnapshot ?? [];
+  const baseSpan = basePts.length > 1 ? basePts[basePts.length - 1].t - basePts[0].t : 0;
+  const sharedTimeSpan = baseline ? Math.max(0.12, liveSpan, baseSpan) : undefined;
   const fcY = toY(profile.fcPct);
   const pwpY = toY(profile.pwpPct);
   const startT = pts.length > 0 ? pts[0].t : 0;
@@ -387,9 +385,14 @@ export function LabControlsCard({
     setHoverIdx(Math.round(frac * (len - 1)));
   };
 
-  // NFT Photosynthesis & PAR scale
+  // NFT Photosynthesis & PAR scale (includes negative nighttime respiration)
+  const minPhoto = -2.5;
   const maxPhoto = 32;
-  const toPhotoY = (val: number) => chartH - (Math.max(0, Math.min(maxPhoto, val)) / maxPhoto) * (chartH - 4);
+  const toPhotoY = (val: number) => {
+    const clamped = Math.max(minPhoto, Math.min(maxPhoto, val));
+    return chartH - ((clamped - minPhoto) / (maxPhoto - minPhoto)) * (chartH - 4) - 2;
+  };
+  const photoZeroY = toPhotoY(0);
   const toParY = (val: number) => chartH - (Math.max(0, Math.min(1150, val)) / 1150) * (chartH - 4);
 
   const netKw = Number((physics.solarKw - physics.powerDrawKw).toFixed(2));
@@ -415,14 +418,14 @@ export function LabControlsCard({
       {/* Live Actionable Directive */}
       <p
         className={`font-body text-body-md leading-relaxed tabular-nums ${
-          physics.healthState === 'DRY STRESS' || physics.calciumStatus === 'High Salt'
+          liveActionAlert.tone === 'accent'
             ? 'text-accent'
-            : physics.healthState === 'OVER-SATURATED' || (!isNft && physics.drainageMmHr > 0.6)
+            : liveActionAlert.tone === 'secondary'
               ? 'text-light-secondary'
               : 'text-light-on-surface-variant'
         }`}
       >
-        {liveActionNote}
+        {liveActionAlert.text}
       </p>
 
       {showControls && (
@@ -1002,9 +1005,9 @@ export function LabControlsCard({
                       />
                     </>
                   )}
-                  {baseline && baseline.historySnapshot.length > 0 && (
+                  {baseline && basePts.length > 0 && (
                     <path
-                      d={buildSeriesPath(baseline.historySnapshot, (p) => toY(p.loam))}
+                      d={buildTimeAlignedPath(basePts, (p) => toY(p.loam), sharedTimeSpan)}
                       fill="none"
                       stroke="#A7C4B5"
                       strokeOpacity={0.55}
@@ -1013,19 +1016,19 @@ export function LabControlsCard({
                     />
                   )}
                   <path
-                    d={buildSeriesPath(pts, (p) => toY(p.sub))}
+                    d={buildTimeAlignedPath(pts, (p) => toY(p.sub), sharedTimeSpan)}
                     fill="none"
                     stroke="#6E8A7B"
                     strokeWidth={1.5}
                   />
                   <path
-                    d={buildSeriesPath(pts, (p) => toY(p.top))}
+                    d={buildTimeAlignedPath(pts, (p) => toY(p.top), sharedTimeSpan)}
                     fill="none"
                     stroke="#FB923C"
                     strokeWidth={1.5}
                   />
                   <path
-                    d={buildSeriesPath(pts, (p) => toY(p.loam))}
+                    d={buildTimeAlignedPath(pts, (p) => toY(p.loam), sharedTimeSpan)}
                     fill="none"
                     stroke="#5EEAD4"
                     strokeWidth={2}
@@ -1047,13 +1050,19 @@ export function LabControlsCard({
                   )}
                 </svg>
                 <div className="flex items-center justify-between font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                  <span>
-                    {hoverHistoryPt
-                      ? `T ${hoverHistoryPt.top}% · R ${hoverHistoryPt.loam}% · S ${hoverHistoryPt.sub}%`
-                      : isNft
-                        ? '— Root · — Film · — Sump'
-                        : '— Root · — Top · — Sub'}
-                  </span>
+                  {hoverHistoryPt ? (
+                    <span>
+                      T {hoverHistoryPt.top}% · R {hoverHistoryPt.loam}% · S {hoverHistoryPt.sub}%
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="text-[#5EEAD4]">— Root</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[#FB923C]">— {isNft ? 'Film' : 'Top'}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[#6E8A7B]">— {isNft ? 'Sump' : 'Sub'}</span>
+                    </span>
+                  )}
                   <span>
                     {baseline ? '-- Pin · ' : ''}
                     {isNft ? `EC ${physics.ecDsM}` : `FC ${profile.fcPct}%`}
@@ -1129,11 +1138,19 @@ export function LabControlsCard({
                   )}
                 </svg>
                 <div className="flex items-center justify-between font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                  <span>
-                    {hoverClimatePt
-                      ? `Out ${hoverClimatePt.outsideTempC}°C · RH ${hoverClimatePt.rhPct}%`
-                      : '— Inside °C · -- Out · — VPD'}
-                  </span>
+                  {hoverClimatePt ? (
+                    <span>
+                      Out {hoverClimatePt.outsideTempC}°C · RH {hoverClimatePt.rhPct}%
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="text-[#FB923C]">— In °C</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[#6E8A7B]">-- Out</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[#5EEAD4]">— VPD</span>
+                    </span>
+                  )}
                   <span>DLI {physics.climate.dliMolSqM} · PAR {hoverClimatePt ? hoverClimatePt.parUmol : physics.climate.parUmol}</span>
                 </div>
               </div>
@@ -1147,9 +1164,13 @@ export function LabControlsCard({
                   </span>
                 </div>
                 <div className="flex items-center justify-between font-mono text-mono-sm">
-                  <span className="text-light-on-surface-variant">Rainwater Cistern</span>
+                  <span className="text-light-on-surface-variant">
+                    {isOpenField ? 'Supply Tank' : 'Rainwater Cistern'}
+                  </span>
                   <span className="text-light-primary">
-                    {physics.cisternLevelPct}% (+{physics.rainHarvestLiters} L)
+                    {isOpenField
+                      ? `${physics.cisternLevelPct}%`
+                      : `${physics.cisternLevelPct}% (+${physics.rainHarvestLiters} L)`}
                   </span>
                 </div>
                 <div className="flex items-center justify-between font-mono text-mono-sm">
@@ -1159,9 +1180,13 @@ export function LabControlsCard({
                   </span>
                 </div>
                 <div className="flex items-center justify-between font-mono text-mono-sm">
-                  <span className="text-light-on-surface-variant">CO₂ · Pad→Fan °C</span>
+                  <span className="text-light-on-surface-variant">
+                    {isOpenField ? 'CO₂ · Wind' : 'CO₂ · Pad→Fan °C'}
+                  </span>
                   <span className="text-light-on-surface">
-                    {physics.climate.co2Ppm} ppm · {physics.climate.padSideTempC}–{physics.climate.fanSideTempC}°C
+                    {isOpenField
+                      ? `${physics.climate.co2Ppm} ppm · ${physics.climate.windMs} m/s`
+                      : `${physics.climate.co2Ppm} ppm · ${physics.climate.padSideTempC}–${physics.climate.fanSideTempC}°C`}
                   </span>
                 </div>
               </div>
@@ -1198,9 +1223,9 @@ export function LabControlsCard({
                     stroke="#33443A"
                     strokeWidth={1}
                   />
-                  {baseline && baseline.historySnapshot.length > 0 && (
+                  {baseline && basePts.length > 0 && (
                     <path
-                      d={buildSeriesPath(baseline.historySnapshot, (p) => toFluxY(p.drain ?? 0))}
+                      d={buildTimeAlignedPath(basePts, (p) => toFluxY(p.drain ?? 0), sharedTimeSpan)}
                       fill="none"
                       stroke="#A7C4B5"
                       strokeOpacity={0.55}
@@ -1209,19 +1234,19 @@ export function LabControlsCard({
                     />
                   )}
                   <path
-                    d={buildSeriesPath(pts, (p) => toFluxY(p.et ?? physics.etMmHr))}
+                    d={buildTimeAlignedPath(pts, (p) => toFluxY(p.et ?? physics.etMmHr), sharedTimeSpan)}
                     fill="none"
                     stroke="#86EFAC"
                     strokeWidth={1.6}
                   />
                   <path
-                    d={buildSeriesPath(pts, (p) => toFluxY(p.drain ?? physics.drainageMmHr))}
+                    d={buildTimeAlignedPath(pts, (p) => toFluxY(p.drain ?? physics.drainageMmHr), sharedTimeSpan)}
                     fill="none"
                     stroke="#FB923C"
                     strokeWidth={1.8}
                   />
                   <path
-                    d={buildSeriesPath(pts, (p) => toFluxY(p.infil ?? physics.infiltrationMmHr))}
+                    d={buildTimeAlignedPath(pts, (p) => toFluxY(p.infil ?? physics.infiltrationMmHr), sharedTimeSpan)}
                     fill="none"
                     stroke="#5EEAD4"
                     strokeWidth={2}
@@ -1253,11 +1278,19 @@ export function LabControlsCard({
                   )}
                 </svg>
                 <div className="flex items-center justify-between font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                  <span>
-                    {hoverHistoryPt
-                      ? `ET ${hoverHistoryPt.et ?? physics.etMmHr} · Drain ${hoverHistoryPt.drain ?? physics.drainageMmHr}`
-                      : '— Infil · — ETc · — Drain'}
-                  </span>
+                  {hoverHistoryPt ? (
+                    <span>
+                      ET {hoverHistoryPt.et ?? physics.etMmHr} · Drain {hoverHistoryPt.drain ?? physics.drainageMmHr}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="text-[#5EEAD4]">— Infil</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[#86EFAC]">— ETc</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[#FB923C]">— Drain</span>
+                    </span>
+                  )}
                   <span>
                     {hoverHistoryPt?.nitrateG !== undefined
                       ? `${hoverHistoryPt.nitrateG}g N`
@@ -1442,6 +1475,15 @@ export function LabControlsCard({
                       onMouseLeave={() => setHoverIdx(null)}
                       onMouseMove={handleSvgMouseMove(pts.length)}
                     >
+                      <line
+                        x1={0}
+                        y1={photoZeroY}
+                        x2={chartW}
+                        y2={photoZeroY}
+                        stroke="#33443A"
+                        strokeDasharray="3 3"
+                        strokeWidth={1}
+                      />
                       <path
                         d={buildSeriesPath(pts, (p) => toParY(p.par ?? physics.climate.parUmol))}
                         fill="none"
@@ -1481,11 +1523,15 @@ export function LabControlsCard({
                       )}
                     </svg>
                     <div className="flex items-center justify-between font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                      <span>
-                        {hoverHistoryPt
-                          ? `PAR ${hoverHistoryPt.par ?? physics.climate.parUmol} µmol`
-                          : '— Photo µmol · — PAR'}
-                      </span>
+                      {hoverHistoryPt ? (
+                        <span>PAR {hoverHistoryPt.par ?? physics.climate.parUmol} µmol</span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="text-[#86EFAC]">— Photo µmol</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[#FB923C]">— PAR</span>
+                        </span>
+                      )}
                       <span>DLI {physics.climate.dliMolSqM} · CO₂ {physics.climate.co2Ppm} ppm</span>
                     </div>
                   </div>

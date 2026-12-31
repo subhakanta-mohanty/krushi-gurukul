@@ -82,6 +82,7 @@ function computeEnergyAndCistern(
   irrigationActive: boolean,
   appliedLiters: number,
   rainHarvestLiters = 0,
+  cisternRefillLiters = 0,
 ): { solarKw: number; powerDrawKw: number; cisternLevelPct: number } {
   // 18 m2 monocrystalline microgrid PV array @ 19.5% system efficiency
   const solarKw = Number(((solarWm2 * 18 * 0.195) / 1000).toFixed(2));
@@ -92,11 +93,12 @@ function computeEnergyAndCistern(
   const pumpKw = irrigationActive ? 0.24 : 0;
   const baseSensorsKw = 0.08;
   const powerDrawKw = Number((baseSensorsKw + fanKw + hafKw + fogKw + ledKw + pumpKw).toFixed(2));
-  // 2,500 L exterior rainwater catchment tank drawn by irrigation and refilled by roof rain runoff
+  // 2,500 L exterior rainwater catchment tank drawn by irrigation and refilled by roof rain runoff or manual top-up
   const cisternLevelPct = Number(
-    Math.max(8, Math.min(100, 92 + ((rainHarvestLiters - appliedLiters) / 2500) * 100)).toFixed(
-      1,
-    ),
+    Math.max(
+      8,
+      Math.min(100, 92 + ((rainHarvestLiters + cisternRefillLiters - appliedLiters) / 2500) * 100),
+    ).toFixed(1),
   );
   return { solarKw, powerDrawKw, cisternLevelPct };
 }
@@ -144,19 +146,21 @@ export function buildSoilRetentionCurvePoints(
 }
 
 export function refillCistern(prev: PhysicsSnapshot): PhysicsSnapshot {
-  const nextRainHarvest = Number(
-    Math.max(prev.rainHarvestLiters ?? 0, prev.appliedLiters + 100).toFixed(2),
-  );
+  // Top up the 2,500 L tank to exactly 100% without inflating harvested rainfall
+  const rainHarvest = prev.rainHarvestLiters ?? 0;
+  const neededForFull = Math.max(prev.cisternRefillLiters ?? 0, prev.appliedLiters + 200 - rainHarvest);
+  const nextRefillLiters = Number(neededForFull.toFixed(2));
   const energy = computeEnergyAndCistern(
     prev.climate.solarWm2,
     prev.climate,
     prev.irrigationActive,
     prev.appliedLiters,
-    nextRainHarvest,
+    rainHarvest,
+    nextRefillLiters,
   );
   return {
     ...prev,
-    rainHarvestLiters: nextRainHarvest,
+    cisternRefillLiters: nextRefillLiters,
     cisternLevelPct: energy.cisternLevelPct,
   };
 }
@@ -393,6 +397,7 @@ export function createInitialPhysics(
     daysAfterTransplant: startDat,
     gddAccum: initialGdd,
     rainHarvestLiters: 0,
+    cisternRefillLiters: 0,
     cropStage: growth.stage.id,
     cropStageLabel: growth.stage.name,
     growthProgress: growth.growthProgress,
@@ -462,6 +467,7 @@ export function rebasePhysicsForSoil(
   prev: PhysicsSnapshot,
   nextSoil: SoilTypeId,
   modelId: FarmModelId,
+  autoMadPct = 50,
 ): PhysicsSnapshot {
   if (modelId === 'hydroponic-nft') return prev;
   const profile = SOIL_PROFILES[nextSoil];
@@ -479,7 +485,7 @@ export function rebasePhysicsForSoil(
     loamVwc: loam,
     subsoilVwc: sub,
     matricKpa,
-    autoTriggerVwc: computeAutoTriggerVwc(profile, 50, modelId),
+    autoTriggerVwc: computeAutoTriggerVwc(profile, autoMadPct, modelId),
     healthState: classifySoilHealth(loam, profile, prev.drainageMmHr, modelId),
     history: prev.history.map((pt) => ({
       ...pt,
@@ -537,6 +543,7 @@ export function syncInstantFluxes(
     irrigationActive,
     prev.appliedLiters,
     prev.rainHarvestLiters ?? 0,
+    prev.cisternRefillLiters ?? 0,
   );
   const stagePh = parseStageTargetPh(
     (CULTIVATION_PLANS[state.modelId].stages.find((s) => s.id === prev.cropStage) ??
@@ -607,15 +614,13 @@ export function setCropDay(
 
   const stageEc = parseStageTargetEc(growth.stage.targetEc);
   const stagePh = parseStageTargetPh(growth.stage.targetPh);
-  const topEc = Number(Math.max(0.65, stageEc.mid - 0.08).toFixed(2));
-  const loamEc = stageEc.mid;
-  const subEc = Number(Math.min(3.2, stageEc.mid + 0.14).toFixed(2));
   const energy = computeEnergyAndCistern(
     climate.solarWm2,
     climate,
     prev.irrigationActive,
     prev.appliedLiters,
     prev.rainHarvestLiters ?? 0,
+    prev.cisternRefillLiters ?? 0,
   );
   const tBaseC = isNft ? 4.5 : 10.0;
   const nominalDailyGdd = Math.max(4, Math.min(20, climate.tempC - tBaseC));
@@ -637,7 +642,7 @@ export function setCropDay(
     prev.healthState === 'OPTIMAL' ? 1.0 : 0.65,
   );
   const calciumStatus = classifyCalciumFlow(
-    loamEc,
+    prev.ecDsM,
     stageEc.max,
     climate.vpdKpa,
     climate.rhPct,
@@ -657,10 +662,6 @@ export function setCropDay(
     biomassKgSqM: estimateBiomass(state.modelId, clampedDat),
     activeTargetEc: computeActiveFertigationEc(state, stageEc.mid),
     autoTriggerVwc: computeAutoTriggerVwc(profile, state.autoMadPct, state.modelId),
-    ecDsM: loamEc,
-    topsoilEc: topEc,
-    loamEc,
-    subsoilEc: subEc,
     climate,
     infiltrationMmHr,
     etMmHr,
@@ -668,7 +669,7 @@ export function setCropDay(
     powerDrawKw: energy.powerDrawKw,
     cisternLevelPct: energy.cisternLevelPct,
     rootOxygenPct,
-    rootPh: stagePh.mid,
+    rootPh: prev.rootPh ?? stagePh.mid,
     photosynthesisUmol,
     calciumStatus,
   };
@@ -853,6 +854,7 @@ export function stepSoilPhysics(
       irrigationActive,
       appliedL,
       nextRainHarvestL,
+      prev.cisternRefillLiters ?? 0,
     );
 
     return {
@@ -860,6 +862,7 @@ export function stepSoilPhysics(
       daysAfterTransplant: Number(nextDat.toFixed(2)),
       gddAccum: nextGddAccum,
       rainHarvestLiters: nextRainHarvestL,
+      cisternRefillLiters: prev.cisternRefillLiters ?? 0,
       cropStage: growth.stage.id,
       cropStageLabel: growth.stage.name,
       growthProgress: growth.growthProgress,
@@ -907,7 +910,7 @@ export function stepSoilPhysics(
     (irrigationActive ? state.flow * emittersPerSqM * 0.55 : 0) + openRainInfilMmHr;
   const surfaceEvapMultiplier = state.modelId === 'open-furrow' ? 0.3 : 1.0;
   // Physical coupling of inspected soil slice depth (15-60 cm) to active rooting reservoir capacity
-  const depthScale = Math.max(0.45, Math.min(1.0, state.depth / 45));
+  const depthScale = Math.max(0.45, Math.min(1.34, state.depth / 45));
 
   let top = prev.topsoilVwc;
   let loam = prev.loamVwc;
@@ -1091,6 +1094,7 @@ export function stepSoilPhysics(
     irrigationActive,
     appliedL,
     nextRainHarvestL,
+    prev.cisternRefillLiters ?? 0,
   );
 
   return {
@@ -1098,6 +1102,7 @@ export function stepSoilPhysics(
     daysAfterTransplant: Number(nextDat.toFixed(2)),
     gddAccum: nextGddAccum,
     rainHarvestLiters: nextRainHarvestL,
+    cisternRefillLiters: prev.cisternRefillLiters ?? 0,
     cropStage: growth.stage.id,
     cropStageLabel: growth.stage.name,
     growthProgress: growth.growthProgress,
