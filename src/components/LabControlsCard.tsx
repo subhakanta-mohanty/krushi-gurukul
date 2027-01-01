@@ -1,7 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { computeProbeReadings, FARM_MODEL_PRESETS, getLiveActionAlert } from '../data/agronomyData';
+import { BUILTIN_CONTROL_RECIPES, CustomControlRecipe } from '../data/guidePlaybookData';
 import { CULTIVATION_PLANS, parseStageTargetEc } from '../simulation/cropCultivation';
 import { buildSoilRetentionCurvePoints, SOIL_PROFILES } from '../simulation/soilPhysics';
+import {
+  AnalyticsChartTab,
+  classifyVpdColor,
+  computeVpdAt,
+  ExpandedChartModal,
+} from './ExpandedChartModal';
 import {
   ComparisonBaseline,
   DripMode,
@@ -11,6 +18,8 @@ import {
   SimulationState,
   SoilTypeId,
 } from '../types/classroom';
+
+const CUSTOM_RECIPES_KEY = 'krushi-gurukul-recipes-v1';
 
 interface LabControlsCardProps {
   unitCode: string;
@@ -33,6 +42,16 @@ interface LabControlsCardProps {
   onToggleRoots: (checked: boolean) => void;
   onApplyScenario: (scenario: 'heatwave' | 'storm' | 'leaching' | 'winter-night') => void;
   onResetLab: () => void;
+  onToggleAutoClimate?: () => void;
+  onToggleVent?: () => void;
+  onToggleShade?: () => void;
+  onToggleFan?: () => void;
+  onToggleFogger?: () => void;
+  onToggleGrowLight?: () => void;
+  onToggleHaf?: () => void;
+  onToggleCo2?: () => void;
+  onApplyRecipe?: (recipe: CustomControlRecipe) => void;
+  onOptimizeForStage?: () => void;
 }
 
 const DRIP_OPTIONS: Array<{ id: DripMode; label: string }> = [
@@ -80,9 +99,83 @@ export function LabControlsCard({
   onToggleRoots,
   onApplyScenario,
   onResetLab,
+  onToggleAutoClimate,
+  onToggleVent,
+  onToggleShade,
+  onToggleFan,
+  onToggleFogger,
+  onToggleGrowLight,
+  onToggleHaf,
+  onToggleCo2,
+  onApplyRecipe,
+  onOptimizeForStage,
 }: LabControlsCardProps) {
-  const [chartTab, setChartTab] = useState<'moisture' | 'climate' | 'balance' | 'curve'>('moisture');
+  const [chartTab, setChartTab] = useState<AnalyticsChartTab>('moisture');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [expandModalOpen, setExpandModalOpen] = useState(false);
+  const [hiddenSeries, setHiddenSeries] = useState<Record<string, boolean>>({});
+  const [openGroups, setOpenGroups] = useState({
+    irrigation: true,
+    climate: true,
+    soilRecipes: false,
+  });
+  const [savedRecipes, setSavedRecipes] = useState<CustomControlRecipe[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(CUSTOM_RECIPES_KEY);
+      const parsed = raw ? (JSON.parse(raw) as CustomControlRecipe[]) : [];
+      return Array.isArray(parsed) ? parsed.slice(0, 4) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [recipeDraft, setRecipeDraft] = useState('');
+
+  const toggleGroup = (k: keyof typeof openGroups) =>
+    setOpenGroups((prev) => ({ ...prev, [k]: !prev[k] }));
+
+  const toggleSeries = (k: string) =>
+    setHiddenSeries((prev) => ({ ...prev, [k]: !prev[k] }));
+
+  const handleSaveCurrentRecipe = () => {
+    const label = recipeDraft.trim() || `Preset ${savedRecipes.length + 1}`;
+    const rec: CustomControlRecipe = {
+      id: `user-${Date.now().toString(36)}`,
+      name: label.slice(0, 24),
+      dripMode: simState.dripMode,
+      pulseIrrigation: simState.pulseIrrigation,
+      autoMadPct: simState.autoMadPct,
+      flow: simState.flow,
+      fertigationMode: simState.fertigationMode,
+      targetEc: simState.targetEc,
+      autoClimate: simState.autoClimate,
+      ventOverride: simState.ventOverride,
+      shadeOverride: simState.shadeOverride,
+      fanOverride: simState.fanOverride,
+      foggerOverride: simState.foggerOverride,
+      growLightOverride: simState.growLightOverride,
+      hafOverride: simState.hafOverride,
+      co2Override: simState.co2Override,
+    };
+    const next = [rec, ...savedRecipes].slice(0, 4);
+    setSavedRecipes(next);
+    setRecipeDraft('');
+    try {
+      window.localStorage.setItem(CUSTOM_RECIPES_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const handleDeleteRecipe = (id: string) => {
+    const next = savedRecipes.filter((r) => r.id !== id);
+    setSavedRecipes(next);
+    try {
+      window.localStorage.setItem(CUSTOM_RECIPES_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
   useEffect(() => {
     setHoverIdx(null);
   }, [simState.modelId, simState.soilType]);
@@ -247,6 +340,57 @@ export function LabControlsCard({
     const link = document.createElement('a');
     link.href = url;
     link.download = `krushi-gurukul-${unitCode.toLowerCase().replace(/\s+/g, '-')}-data.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportHistoryCsv = () => {
+    const header = [
+      'SimHour',
+      'TopsoilVWC_Pct',
+      'RootZoneVWC_Pct',
+      'SubsoilVWC_Pct',
+      'Infiltration_mmHr',
+      'ETc_mmHr',
+      'Drainage_mmHr',
+      'EC_dSm',
+      'Photosynthesis_umol',
+      'PAR_umol',
+      'NitrateLost_g',
+      'InsideTemp_C',
+      'OutsideTemp_C',
+      'RH_Pct',
+      'VPD_kPa',
+    ].join(',');
+    const rows = physics.history.map((h, i) => {
+      const c = physics.climateHistory[Math.min(i, Math.max(0, physics.climateHistory.length - 1))];
+      return [
+        h.t.toFixed(2),
+        h.top,
+        h.loam,
+        h.sub,
+        h.infil ?? 0,
+        h.et ?? 0,
+        h.drain ?? 0,
+        h.ec ?? physics.ecDsM,
+        h.photo ?? physics.photosynthesisUmol,
+        h.par ?? c?.parUmol ?? physics.climate.parUmol,
+        h.nitrateG ?? 0,
+        c?.tempC ?? physics.climate.tempC,
+        c?.outsideTempC ?? physics.climate.outsideTempC,
+        c?.rhPct ?? physics.climate.rhPct,
+        c?.vpdKpa ?? physics.climate.vpdKpa,
+      ]
+        .map(csvCell)
+        .join(',');
+    });
+    const blob = new Blob([[header, ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `krushi-gurukul-${unitCode.toLowerCase().replace(/\s+/g, '-')}-history.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -430,348 +574,529 @@ export function LabControlsCard({
 
       {showControls && (
         <>
-          {/* Watering Schedule, Pulse & Flow */}
-          <div className="flex flex-col gap-2.5 pt-3 border-t border-light-outline-variant">
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
+          {/* Accordion 1: Irrigation & Fertigation */}
+          <section className="pt-2.5 border-t border-light-outline-variant flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => toggleGroup('irrigation')}
+              className="flex items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <div className="flex flex-col">
                 <span className="font-label text-label-md text-light-on-surface">
-                  {isNft ? 'Nutrient Pump' : 'Watering'}
+                  Irrigation &amp; Fertigation
                 </span>
-                <span
-                  className={`font-mono text-mono-sm tabular-nums ${
-                    physics.pulsePhase === 'pulse-soak'
-                      ? 'text-light-secondary'
-                      : 'text-light-primary'
-                  }`}
-                >
-                  {valveStatusText}
+                <span className="font-mono text-[11px] text-light-on-surface-variant tabular-nums">
+                  {valveStatusText} · {simState.flow.toFixed(1)} L/h · EC {physics.activeTargetEc}
                 </span>
               </div>
-              <div
-                role="group"
-                aria-label="Watering mode"
-                className="grid grid-cols-3 gap-1 p-1 rounded-md bg-light-surface-container-low"
-              >
-                {DRIP_OPTIONS.map((opt) => {
-                  const active = simState.dripMode === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      aria-pressed={active}
-                      title={
-                        opt.id === 'auto'
-                          ? 'Waters automatically when the root zone reaches your % MAD trigger'
-                          : undefined
-                      }
-                      onClick={() => onDripModeChange(opt.id)}
-                      className={`py-1.5 rounded-sm font-label text-label-md transition-colors duration-150 ease-out whitespace-nowrap cursor-pointer ${
-                        active
-                          ? 'bg-light-primary text-light-on-primary'
-                          : 'text-light-on-surface-variant hover:text-light-on-surface'
+              <span className="material-symbols-outlined text-[18px] text-light-on-surface-variant">
+                {openGroups.irrigation ? 'expand_less' : 'expand_more'}
+              </span>
+            </button>
+
+            {openGroups.irrigation && (
+              <div className="flex flex-col gap-2.5 pt-1">
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {isNft ? 'Nutrient Pump' : 'Watering Mode'}
+                    </span>
+                    <span
+                      className={`font-mono text-mono-sm tabular-nums ${
+                        physics.pulsePhase === 'pulse-soak'
+                          ? 'text-light-secondary'
+                          : 'text-light-primary'
                       }`}
                     >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="flex items-center justify-between gap-2 pt-0.5">
-                <button
-                  type="button"
-                  aria-pressed={simState.pulseIrrigation}
-                  onClick={onTogglePulseIrrigation}
-                  title="Cycles emitters 10m ON / 20m SOAK so capillary spread wets horizontally instead of leaching vertically"
-                  className={`px-2.5 py-1 rounded-sm font-label text-label-sm border transition-colors duration-150 cursor-pointer whitespace-nowrap ${
-                    simState.pulseIrrigation
-                      ? 'border-light-primary bg-light-surface-variant text-light-primary'
-                      : 'border-light-outline-variant bg-light-surface-container-low text-light-on-surface-variant hover:text-light-on-surface'
-                  }`}
-                >
-                  Pulse 10/20m: {simState.pulseIrrigation ? 'ON' : 'OFF'}
-                </button>
-                <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                  {simState.dripMode === 'auto'
-                    ? `Trig ${physics.autoTriggerVwc}%`
-                    : simState.pulseIrrigation
-                      ? 'Low-drain cycle'
-                      : 'Steady flow'}
-                </span>
-              </div>
-            </div>
-
-            {simState.dripMode === 'auto' && (
-              <label className="flex flex-col gap-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-label text-label-sm text-light-on-surface-variant">
-                    Auto Trigger (% Available Water)
-                  </span>
-                  <span className="font-mono text-mono-sm text-light-primary tabular-nums">
-                    {simState.autoMadPct}% ({physics.autoTriggerVwc}% VWC)
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={30}
-                  max={85}
-                  step={5}
-                  value={simState.autoMadPct}
-                  onChange={(e) => onAutoMadChange(Number(e.target.value))}
-                  className="agri-slider w-full cursor-pointer"
-                />
-              </label>
-            )}
-
-            <label className="flex flex-col gap-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-label text-label-md text-light-on-surface">
-                  Flow Rate
-                </span>
-                <span
-                  id="flow-val"
-                  className="font-mono text-mono-sm text-light-primary tabular-nums"
-                >
-                  {simState.flow.toFixed(1)} L/hr
-                </span>
-              </div>
-              <input
-                id="flow-slider"
-                type="range"
-                min={5}
-                max={50}
-                value={Math.round(simState.flow * 10)}
-                onChange={(e) => onFlowChange(Number(e.target.value) / 10)}
-                className="agri-slider w-full cursor-pointer"
-              />
-            </label>
-          </div>
-
-          {/* Fertigation Dosing & Flush Control */}
-          <div className="flex flex-col gap-2 pt-3 border-t border-light-outline-variant">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-label text-label-md text-light-on-surface">
-                Fertigation &amp; EC
-              </span>
-              <span
-                className={`font-mono text-mono-sm tabular-nums ${
-                  simState.fertigationMode === 'flush'
-                    ? 'text-light-primary'
-                    : ecInRange
-                      ? 'text-light-on-surface'
-                      : 'text-accent'
-                }`}
-              >
-                {simState.fertigationMode === 'flush'
-                  ? '0.35 Flush'
-                  : `Target ${physics.activeTargetEc} dS/m`}
-              </span>
-            </div>
-            <div
-              role="group"
-              aria-label="Fertigation mode"
-              className="grid grid-cols-3 gap-1 p-1 rounded-md bg-light-surface-container-low"
-            >
-              {FERTIGATION_OPTIONS.map((opt) => {
-                const active = simState.fertigationMode === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={active}
-                    title={
-                      opt.id === 'flush'
-                        ? 'Feeds clean 0.35 dS/m water to leach accumulated root-zone salts'
-                        : opt.id === 'feed'
-                          ? 'Doses the custom nutrient EC setpoint below'
-                          : 'Matches growth-stage recommended EC automatically'
-                    }
-                    onClick={() => onFertigationModeChange(opt.id)}
-                    className={`py-1 rounded-sm font-label text-label-sm transition-colors duration-150 ease-out whitespace-nowrap cursor-pointer ${
-                      active
-                        ? opt.id === 'flush'
-                          ? 'bg-light-secondary text-light-on-secondary'
-                          : 'bg-light-primary text-light-on-primary'
-                        : 'text-light-on-surface-variant hover:text-light-on-surface'
-                    }`}
+                      {valveStatusText}
+                    </span>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Watering mode"
+                    className="ui-segment grid grid-cols-3 gap-1"
                   >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
+                    {DRIP_OPTIONS.map((opt) => {
+                      const active = simState.dripMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => onDripModeChange(opt.id)}
+                          className={`ui-btn py-1.5 text-label-sm ${
+                            active ? 'ui-btn-primary' : 'ui-btn-ghost'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
 
-            {simState.fertigationMode !== 'flush' && (
-              <label className="flex flex-col gap-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-label text-label-sm text-light-on-surface-variant">
-                    Nutrient Dose EC
-                  </span>
-                  <span className="font-mono text-mono-sm text-light-on-surface tabular-nums">
-                    {simState.targetEc.toFixed(1)} dS/m (stage {activeStage.targetEc})
-                  </span>
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      aria-pressed={simState.pulseIrrigation}
+                      onClick={onTogglePulseIrrigation}
+                      title="Cycles emitters 10m ON / 20m SOAK to cut deep drainage"
+                      className={`ui-btn px-2.5 py-1 text-label-sm ${
+                        simState.pulseIrrigation
+                          ? 'ui-btn-subtle'
+                          : 'ui-btn-surface text-light-on-surface-variant hover:text-light-on-surface'
+                      }`}
+                    >
+                      Pulse 10/20m: {simState.pulseIrrigation ? 'ON' : 'OFF'}
+                    </button>
+                    <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                      {simState.dripMode === 'auto'
+                        ? `Trig ${physics.autoTriggerVwc}%`
+                        : simState.pulseIrrigation
+                          ? 'Low-drain cycle'
+                          : 'Steady flow'}
+                    </span>
+                  </div>
                 </div>
-                <input
-                  type="range"
-                  min={8}
-                  max={32}
-                  step={1}
-                  value={Math.round(simState.targetEc * 10)}
-                  onChange={(e) => onTargetEcChange(Number(e.target.value) / 10)}
-                  className="agri-slider w-full cursor-pointer"
-                />
-              </label>
+
+                {simState.dripMode === 'auto' && (
+                  <label className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-label text-label-sm text-light-on-surface-variant">
+                        Auto Trigger (ideal 40–60%)
+                      </span>
+                      <span className="font-mono text-mono-sm text-light-primary tabular-nums">
+                        {simState.autoMadPct}% ({physics.autoTriggerVwc}% VWC)
+                      </span>
+                    </div>
+                    <div className="relative flex items-center">
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute h-1.5 rounded-full bg-light-primary/25"
+                        style={{ left: '18%', width: '36%' }}
+                      />
+                      <input
+                        type="range"
+                        min={30}
+                        max={85}
+                        step={5}
+                        value={simState.autoMadPct}
+                        onChange={(e) => onAutoMadChange(Number(e.target.value))}
+                        className="agri-slider w-full cursor-pointer relative z-10"
+                      />
+                    </div>
+                  </label>
+                )}
+
+                <label className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      Flow Rate (ideal 1.6–2.8)
+                    </span>
+                    <span
+                      id="flow-val"
+                      className="font-mono text-mono-sm text-light-primary tabular-nums"
+                    >
+                      {simState.flow.toFixed(1)} L/hr
+                    </span>
+                  </div>
+                  <div className="relative flex items-center">
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute h-1.5 rounded-full bg-light-primary/25"
+                      style={{ left: '24%', width: '27%' }}
+                    />
+                    <input
+                      id="flow-slider"
+                      type="range"
+                      min={5}
+                      max={50}
+                      value={Math.round(simState.flow * 10)}
+                      onChange={(e) => onFlowChange(Number(e.target.value) / 10)}
+                      className="agri-slider w-full cursor-pointer relative z-10"
+                    />
+                  </div>
+                </label>
+
+                <div className="flex flex-col gap-1.5 pt-1.5 border-t border-light-outline-variant/60">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      Fertigation &amp; EC
+                    </span>
+                    <span
+                      className={`font-mono text-mono-sm tabular-nums ${
+                        simState.fertigationMode === 'flush'
+                          ? 'text-light-primary'
+                          : ecInRange
+                            ? 'text-light-on-surface'
+                            : 'text-accent'
+                      }`}
+                    >
+                      {simState.fertigationMode === 'flush'
+                        ? '0.35 Flush'
+                        : `Target ${physics.activeTargetEc} dS/m`}
+                    </span>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Fertigation mode"
+                    className="ui-segment grid grid-cols-3 gap-1"
+                  >
+                    {FERTIGATION_OPTIONS.map((opt) => {
+                      const active = simState.fertigationMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => onFertigationModeChange(opt.id)}
+                          className={`ui-btn py-1 text-label-sm ${
+                            active
+                              ? opt.id === 'flush'
+                                ? 'ui-btn-amber'
+                                : 'ui-btn-primary'
+                              : 'ui-btn-ghost'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {simState.fertigationMode !== 'flush' && (
+                    <label className="flex flex-col gap-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-label text-label-sm text-light-on-surface-variant">
+                          Dose EC (stage {activeStage.targetEc})
+                        </span>
+                        <span className="font-mono text-mono-sm text-light-on-surface tabular-nums">
+                          {simState.targetEc.toFixed(1)} dS/m
+                        </span>
+                      </div>
+                      <div className="relative flex items-center">
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute h-1.5 rounded-full bg-light-primary/25"
+                          style={{
+                            left: `${Math.max(0, Math.min(92, ((stageEc.min - 0.8) / 2.4) * 100))}%`,
+                            width: `${Math.max(6, Math.min(60, ((stageEc.max - stageEc.min) / 2.4) * 100))}%`,
+                          }}
+                        />
+                        <input
+                          type="range"
+                          min={8}
+                          max={32}
+                          step={1}
+                          value={Math.round(simState.targetEc * 10)}
+                          onChange={(e) => onTargetEcChange(Number(e.target.value) / 10)}
+                          className="agri-slider w-full cursor-pointer relative z-10"
+                        />
+                      </div>
+                    </label>
+                  )}
+                </div>
+              </div>
             )}
-          </div>
+          </section>
 
-          {/* Soil Type & Cutaway Depth (hidden for soilless NFT) */}
-          {!isNft ? (
-            <div className="flex flex-col gap-2.5 pt-3 border-t border-light-outline-variant">
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-label text-label-md text-light-on-surface">
-                    Soil Type
-                  </span>
-                  <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                    Ideal {profile.fcPct}%
-                  </span>
-                </div>
-                <div
-                  role="group"
-                  aria-label="Soil type"
-                  className="grid grid-cols-3 gap-1 p-1 rounded-md bg-light-surface-container-low"
-                >
-                  {SOIL_OPTIONS.map((opt) => {
-                    const active = simState.soilType === opt.id;
-                    return (
+          {/* Accordion 2: Direct Climate & Polyhouse Actuators */}
+          <section className="pt-2.5 border-t border-light-outline-variant flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => toggleGroup('climate')}
+              className="flex items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <div className="flex flex-col">
+                <span className="font-label text-label-md text-light-on-surface">
+                  Climate &amp; Actuators
+                </span>
+                <span className="font-mono text-[11px] text-light-on-surface-variant tabular-nums">
+                  {simState.autoClimate ? 'Auto' : 'Manual'} · {physics.climate.tempC}°C · VPD{' '}
+                  {physics.climate.vpdKpa}
+                </span>
+              </div>
+              <span className="material-symbols-outlined text-[18px] text-light-on-surface-variant">
+                {openGroups.climate ? 'expand_less' : 'expand_more'}
+              </span>
+            </button>
+
+            {openGroups.climate && (
+              <div className="flex flex-col gap-2 pt-1">
+                {!isOpenField && onToggleAutoClimate && (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-label text-label-sm text-light-on-surface-variant">
+                        Climate Controller
+                      </span>
                       <button
-                        key={opt.id}
                         type="button"
-                        aria-pressed={active}
-                        onClick={() => onSoilChange(opt.id)}
-                        className={`py-1.5 rounded-sm font-label text-label-md transition-colors duration-150 ease-out whitespace-nowrap cursor-pointer ${
-                          active
-                            ? 'bg-light-primary text-light-on-primary'
-                            : 'text-light-on-surface-variant hover:text-light-on-surface'
+                        aria-pressed={simState.autoClimate}
+                        onClick={onToggleAutoClimate}
+                        className={`ui-btn px-2.5 py-1 text-label-sm ${
+                          simState.autoClimate ? 'ui-btn-primary' : 'ui-btn-amber'
                         }`}
                       >
-                        {opt.label}
+                        {simState.autoClimate ? 'Auto Setpoint' : 'Manual Override'}
                       </button>
-                    );
-                  })}
-                </div>
-              </div>
+                    </div>
 
-              <label className="flex flex-col gap-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-label text-label-md text-light-on-surface">
-                    Cutaway Depth
-                  </span>
-                  <span
-                    id="depth-val"
-                    className="font-mono text-mono-sm text-light-primary tabular-nums"
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {[
+                        { label: 'Roof Vent', active: physics.climate.ventOpen, onClick: onToggleVent },
+                        { label: 'Shade Net', active: physics.climate.shadeActive, onClick: onToggleShade },
+                        { label: 'Fans & Pad', active: physics.climate.fansActive, onClick: onToggleFan },
+                        { label: 'Fogger Mist', active: physics.climate.foggerActive, onClick: onToggleFogger },
+                        { label: 'Grow LEDs', active: physics.climate.growLightActive, onClick: onToggleGrowLight },
+                        { label: 'HAF Stir', active: physics.climate.hafActive, onClick: onToggleHaf },
+                        { label: 'CO₂ Dosing', active: physics.climate.co2DosingActive, onClick: onToggleCo2 },
+                      ].map((act) => (
+                        <button
+                          key={act.label}
+                          type="button"
+                          aria-pressed={act.active}
+                          onClick={act.onClick}
+                          className={`ui-btn px-2 py-1.5 text-label-sm justify-between ${
+                            act.active
+                              ? 'ui-btn-subtle'
+                              : 'ui-btn-surface text-light-on-surface-variant hover:text-light-on-surface'
+                          }`}
+                        >
+                          <span className="truncate">{act.label}</span>
+                          <span className="font-mono text-[10px]">
+                            {act.active ? 'ON' : 'OFF'}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+
+                <div className="flex flex-col gap-1.5 pt-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      Season
+                    </span>
+                    <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                      Sun {physics.climate.solarElevationDeg}°
+                    </span>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Solar season"
+                    className="ui-segment grid grid-cols-3 gap-1"
                   >
-                    {simState.depth} cm
-                  </span>
+                    {SEASON_OPTIONS.map((opt) => {
+                      const active = simState.seasonId === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => onSeasonChange(opt.id)}
+                          className={`ui-btn py-1.5 text-label-sm ${
+                            active ? 'ui-btn-amber' : 'ui-btn-ghost'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <input
-                  id="depth-slider"
-                  type="range"
-                  min={15}
-                  max={60}
-                  value={simState.depth}
-                  onChange={(e) => onDepthChange(Number(e.target.value))}
-                  className="agri-slider w-full cursor-pointer"
-                />
-              </label>
-            </div>
-          ) : (
-            <div className="flex items-center justify-between gap-2 pt-3 border-t border-light-outline-variant font-body text-body-md">
-              <span className="font-label text-label-md text-light-on-surface">Growing Medium</span>
-              <span className="text-light-primary">Soilless Water Film</span>
-            </div>
-          )}
+              </div>
+            )}
+          </section>
 
-          {/* Season & Quick Scenarios (2x2 with Storm preset) */}
-          <div className="flex flex-col gap-2.5 pt-3 border-t border-light-outline-variant">
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
+          {/* Accordion 3: Soil, Recipes & Stress Scenarios */}
+          <section className="pt-2.5 border-t border-light-outline-variant flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => toggleGroup('soilRecipes')}
+              className="flex items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <div className="flex flex-col">
                 <span className="font-label text-label-md text-light-on-surface">
-                  Season
+                  Soil, Recipes &amp; Scenarios
                 </span>
-                <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                  Sun {physics.climate.solarElevationDeg}°
+                <span className="font-mono text-[11px] text-light-on-surface-variant tabular-nums">
+                  {isNft ? 'Soilless NFT' : `${profile.name} · ${simState.depth} cm`}
                 </span>
               </div>
-              <div
-                role="group"
-                aria-label="Solar season"
-                className="grid grid-cols-3 gap-1 p-1 rounded-md bg-light-surface-container-low"
-              >
-                {SEASON_OPTIONS.map((opt) => {
-                  const active = simState.seasonId === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => onSeasonChange(opt.id)}
-                      className={`py-1.5 rounded-sm font-label text-label-md transition-colors duration-150 ease-out whitespace-nowrap cursor-pointer ${
-                        active
-                          ? 'bg-light-secondary text-light-on-secondary'
-                          : 'text-light-on-surface-variant hover:text-light-on-surface'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <span className="font-label text-label-md text-light-on-surface">
-                Scenarios
+              <span className="material-symbols-outlined text-[18px] text-light-on-surface-variant">
+                {openGroups.soilRecipes ? 'expand_less' : 'expand_more'}
               </span>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => onApplyScenario('heatwave')}
-                  title="Summer midday heatwave with automatic cooling"
-                  className="px-2 py-1.5 rounded-sm bg-light-surface-container-low hover:bg-light-surface-container font-label text-label-sm text-light-on-surface-variant hover:text-light-secondary transition-colors duration-150 cursor-pointer truncate"
-                >
-                  Heatwave
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onApplyScenario('storm')}
-                  title="Monsoon storm with 3D rain streaks, roof rainwater tank harvesting, and ridge vent protection"
-                  className="px-2 py-1.5 rounded-sm bg-light-surface-container-low hover:bg-light-surface-container font-label text-label-sm text-light-on-surface-variant hover:text-light-primary transition-colors duration-150 cursor-pointer truncate"
-                >
-                  Rainy Storm
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onApplyScenario('leaching')}
-                  title="High water flow in sandy soil showing nutrient runoff"
-                  className="px-2 py-1.5 rounded-sm bg-light-surface-container-low hover:bg-light-surface-container font-label text-label-sm text-light-on-surface-variant hover:text-light-secondary transition-colors duration-150 cursor-pointer truncate"
-                >
-                  Over-Water
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onApplyScenario('winter-night')}
-                  title="Cold winter night with grow lights and thermal blanket"
-                  className="px-2 py-1.5 rounded-sm bg-light-surface-container-low hover:bg-light-surface-container font-label text-label-sm text-light-on-surface-variant hover:text-light-primary transition-colors duration-150 cursor-pointer truncate"
-                >
-                  Cold Night
-                </button>
-              </div>
-            </div>
-          </div>
+            </button>
 
-          {/* 3D Overlays, Cistern Refill & Export */}
-          <div className="flex flex-col gap-2.5 pt-3 border-t border-light-outline-variant">
+            {openGroups.soilRecipes && (
+              <div className="flex flex-col gap-2.5 pt-1">
+                {!isNft && (
+                  <>
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-label text-label-sm text-light-on-surface-variant">
+                          Soil Texture
+                        </span>
+                        <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                          FC {profile.fcPct}%
+                        </span>
+                      </div>
+                      <div
+                        role="group"
+                        aria-label="Soil type"
+                        className="ui-segment grid grid-cols-3 gap-1"
+                      >
+                        {SOIL_OPTIONS.map((opt) => {
+                          const active = simState.soilType === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => onSoilChange(opt.id)}
+                              className={`ui-btn py-1.5 text-label-sm ${
+                                active ? 'ui-btn-primary' : 'ui-btn-ghost'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <label className="flex flex-col gap-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-label text-label-sm text-light-on-surface-variant">
+                          Cutaway Depth
+                        </span>
+                        <span
+                          id="depth-val"
+                          className="font-mono text-mono-sm text-light-primary tabular-nums"
+                        >
+                          {simState.depth} cm
+                        </span>
+                      </div>
+                      <input
+                        id="depth-slider"
+                        type="range"
+                        min={15}
+                        max={60}
+                        value={simState.depth}
+                        onChange={(e) => onDepthChange(Number(e.target.value))}
+                        className="agri-slider w-full cursor-pointer"
+                      />
+                    </label>
+                  </>
+                )}
+
+                {/* 1-Click Stage Optimizer & Custom Recipes */}
+                {onOptimizeForStage && (
+                  <button
+                    type="button"
+                    onClick={onOptimizeForStage}
+                    className="ui-btn ui-btn-primary w-full py-1.5 px-2.5 text-label-sm"
+                  >
+                    Optimize Settings for {physics.cropStageLabel}
+                  </button>
+                )}
+
+                {onApplyRecipe && (
+                  <div className="flex flex-col gap-1.5 pt-1 border-t border-light-outline-variant/60">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      Agronomy Recipes
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {BUILTIN_CONTROL_RECIPES.map((rec) => (
+                        <button
+                          key={rec.id}
+                          type="button"
+                          onClick={() => onApplyRecipe(rec)}
+                          className="ui-btn ui-btn-surface px-2 py-1 text-[11px] hover:text-light-primary"
+                        >
+                          {rec.name}
+                        </button>
+                      ))}
+                      {savedRecipes.map((rec) => (
+                        <div key={rec.id} className="inline-flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => onApplyRecipe(rec)}
+                            className="ui-btn ui-btn-subtle px-2 py-1 text-[11px]"
+                          >
+                            {rec.name}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Delete recipe ${rec.name}`}
+                            onClick={() => handleDeleteRecipe(rec.id)}
+                            className="ui-btn ui-btn-ghost px-1 py-1 text-[11px] hover:text-accent"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={recipeDraft}
+                        onChange={(e) => setRecipeDraft(e.target.value)}
+                        placeholder="Save current setup as..."
+                        maxLength={24}
+                        className="flex-1 min-w-0 px-2.5 py-1 rounded-md bg-light-surface-container-low border border-light-outline-variant font-body text-[12px] text-light-on-surface placeholder:text-light-on-surface-variant focus:border-light-primary focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSaveCurrentRecipe}
+                        className="ui-btn ui-btn-surface px-2.5 py-1 text-label-sm"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-1.5 pt-1 border-t border-light-outline-variant/60">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    Stress Scenarios
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onApplyScenario('heatwave')}
+                      className="ui-btn ui-btn-surface px-2.5 py-1.5 text-label-sm text-light-on-surface-variant hover:text-light-secondary"
+                    >
+                      Heatwave
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onApplyScenario('storm')}
+                      className="ui-btn ui-btn-surface px-2.5 py-1.5 text-label-sm text-light-on-surface-variant hover:text-light-primary"
+                    >
+                      Rainy Storm
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onApplyScenario('leaching')}
+                      className="ui-btn ui-btn-surface px-2.5 py-1.5 text-label-sm text-light-on-surface-variant hover:text-light-secondary"
+                    >
+                      Over-Water
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onApplyScenario('winter-night')}
+                      className="ui-btn ui-btn-surface px-2.5 py-1.5 text-label-sm text-light-on-surface-variant hover:text-light-primary"
+                    >
+                      Cold Night
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Footer Quick Actions: Sensors, Roots, Tank Refill, CSV & Reset */}
+          <div className="flex flex-col gap-2 pt-2.5 border-t border-light-outline-variant">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-4">
                 <label className="inline-flex items-center gap-2 cursor-pointer">
@@ -782,9 +1107,7 @@ export function LabControlsCard({
                     onChange={(e) => onToggleSensors(e.target.checked)}
                     className="rounded-sm border-light-outline-variant bg-light-surface-container-low text-light-primary accent-light-primary focus:ring-light-primary cursor-pointer"
                   />
-                  <span className="font-label text-label-md text-light-on-surface">
-                    Sensors
-                  </span>
+                  <span className="font-label text-label-sm text-light-on-surface">Sensors</span>
                 </label>
                 <label className="inline-flex items-center gap-2 cursor-pointer">
                   <input
@@ -794,15 +1117,13 @@ export function LabControlsCard({
                     onChange={(e) => onToggleRoots(e.target.checked)}
                     className="rounded-sm border-light-outline-variant bg-light-surface-container-low text-light-primary accent-light-primary focus:ring-light-primary cursor-pointer"
                   />
-                  <span className="font-label text-label-md text-light-on-surface">
-                    Roots
-                  </span>
+                  <span className="font-label text-label-sm text-light-on-surface">Roots</span>
                 </label>
               </div>
               <button
                 type="button"
                 onClick={onResetLab}
-                className="font-label text-label-sm text-light-on-surface-variant hover:text-light-secondary transition-colors cursor-pointer"
+                className="ui-btn ui-btn-ghost px-2 py-0.5 text-label-sm hover:text-light-secondary"
               >
                 Reset Lab
               </button>
@@ -813,9 +1134,9 @@ export function LabControlsCard({
                 type="button"
                 onClick={onRefillCistern}
                 title={`Exterior Rain Tank: ${physics.cisternLevelPct}% — click to refill`}
-                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-sm border border-light-outline-variant bg-light-surface-container-low hover:border-light-primary hover:text-light-primary font-label text-label-sm text-light-on-surface transition-colors duration-150 whitespace-nowrap cursor-pointer tabular-nums"
+                className="ui-btn ui-btn-surface px-2.5 py-1.5 text-label-sm hover:text-light-primary tabular-nums"
               >
-                <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
                   water_drop
                 </span>
                 <span>Tank {Math.round(physics.cisternLevelPct)}%</span>
@@ -824,13 +1145,13 @@ export function LabControlsCard({
               <button
                 type="button"
                 onClick={handleExportCsv}
-                title="Download live sensor & control readings as CSV"
-                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-sm border border-light-outline-variant bg-light-surface-container-low hover:border-light-primary hover:text-light-primary font-label text-label-sm text-light-on-surface transition-colors duration-150 whitespace-nowrap cursor-pointer"
+                title="Download current probe & sensor snapshot as CSV"
+                className="ui-btn ui-btn-surface px-2.5 py-1.5 text-label-sm hover:text-light-primary"
               >
-                <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
                   download
                 </span>
-                <span>Export CSV</span>
+                <span>Snapshot CSV</span>
               </button>
             </div>
           </div>
@@ -839,60 +1160,76 @@ export function LabControlsCard({
 
       {showCharts && (
         <>
-          {/* 4-Tab Chart Switcher + Pin Compare */}
+          {/* 6-Tab Analytics Switcher + Pin & Expand Modal */}
           <div className="flex flex-col gap-2 pt-3 border-t border-light-outline-variant">
-            <div className="flex items-center justify-between gap-2">
-              <div
-                role="group"
-                aria-label="Chart dataset"
-                className="grid grid-cols-4 gap-0.5 p-0.5 rounded-sm bg-light-surface-container-low flex-1"
-              >
-                {(
-                  [
-                    { id: 'moisture', label: 'Moisture' },
-                    { id: 'climate', label: 'Climate' },
-                    { id: 'balance', label: 'Balance' },
-                    { id: 'curve', label: isNft ? 'Photo' : 'pF Curve' },
-                  ] as const
-                ).map((tab) => {
-                  const active = chartTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => {
-                        setChartTab(tab.id);
-                        setHoverIdx(null);
-                      }}
-                      className={`py-1 rounded-sm font-label text-label-sm transition-colors duration-150 cursor-pointer whitespace-nowrap ${
-                        active
-                          ? tab.id === 'climate'
-                            ? 'bg-light-secondary text-light-on-secondary'
-                            : 'bg-light-primary text-light-on-primary'
-                          : 'text-light-on-surface-variant hover:text-light-on-surface'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {onToggleBaseline && (
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="font-label text-label-sm text-light-on-surface-variant">
+                Analytics View
+              </span>
+              <div className="flex items-center gap-1">
+                {onToggleBaseline && (
+                  <button
+                    type="button"
+                    onClick={onToggleBaseline}
+                    title="Pin current run as dashed ghost overlay"
+                    className={`ui-btn px-2 py-1 text-[11px] ${
+                      baseline ? 'ui-btn-subtle' : 'ui-btn-surface text-light-on-surface-variant hover:text-light-on-surface'
+                    }`}
+                  >
+                    {baseline ? 'Clear Pin' : 'Pin'}
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={onToggleBaseline}
-                  title="Pin current run as dashed ghost overlay to compare another soil or irrigation setting"
-                  className={`px-2 py-1 rounded-sm font-label text-label-sm border transition-colors duration-150 cursor-pointer shrink-0 ${
-                    baseline
-                      ? 'border-light-primary text-light-primary bg-light-surface-variant'
-                      : 'border-light-outline-variant text-light-on-surface-variant hover:text-light-on-surface'
-                  }`}
+                  onClick={() => setExpandModalOpen(true)}
+                  title="Open full-size interactive analytics chart"
+                  className="ui-btn ui-btn-surface px-2 py-1 text-[11px] hover:text-light-primary"
                 >
-                  {baseline ? 'Clear Pin' : 'Pin'}
+                  <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                    open_in_full
+                  </span>
+                  <span>Expand</span>
                 </button>
-              )}
+              </div>
+            </div>
+
+            <div
+              role="group"
+              aria-label="Chart dataset"
+              className="ui-segment grid grid-cols-3 gap-1"
+            >
+              {(
+                [
+                  { id: 'moisture', label: 'Moisture' },
+                  { id: 'climate', label: 'Climate' },
+                  { id: 'vpd', label: 'VPD Map' },
+                  { id: 'balance', label: 'Flux' },
+                  { id: 'light', label: 'Light / CO₂' },
+                  { id: 'curve', label: isNft ? 'Photo' : 'pF Curve' },
+                ] as const
+              ).map((tab) => {
+                const active = chartTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      setChartTab(tab.id);
+                      setHoverIdx(null);
+                    }}
+                    className={`ui-btn py-1 text-[11px] ${
+                      active
+                        ? tab.id === 'climate' || tab.id === 'vpd'
+                          ? 'ui-btn-amber'
+                          : 'ui-btn-primary'
+                        : 'ui-btn-ghost'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -1015,24 +1352,30 @@ export function LabControlsCard({
                       strokeWidth={1.3}
                     />
                   )}
-                  <path
-                    d={buildTimeAlignedPath(pts, (p) => toY(p.sub), sharedTimeSpan)}
-                    fill="none"
-                    stroke="#6E8A7B"
-                    strokeWidth={1.5}
-                  />
-                  <path
-                    d={buildTimeAlignedPath(pts, (p) => toY(p.top), sharedTimeSpan)}
-                    fill="none"
-                    stroke="#FB923C"
-                    strokeWidth={1.5}
-                  />
-                  <path
-                    d={buildTimeAlignedPath(pts, (p) => toY(p.loam), sharedTimeSpan)}
-                    fill="none"
-                    stroke="#5EEAD4"
-                    strokeWidth={2}
-                  />
+                  {!hiddenSeries.sub && (
+                    <path
+                      d={buildTimeAlignedPath(pts, (p) => toY(p.sub), sharedTimeSpan)}
+                      fill="none"
+                      stroke="#6E8A7B"
+                      strokeWidth={1.5}
+                    />
+                  )}
+                  {!hiddenSeries.top && (
+                    <path
+                      d={buildTimeAlignedPath(pts, (p) => toY(p.top), sharedTimeSpan)}
+                      fill="none"
+                      stroke="#FB923C"
+                      strokeWidth={1.5}
+                    />
+                  )}
+                  {!hiddenSeries.loam && (
+                    <path
+                      d={buildTimeAlignedPath(pts, (p) => toY(p.loam), sharedTimeSpan)}
+                      fill="none"
+                      stroke="#5EEAD4"
+                      strokeWidth={2}
+                    />
+                  )}
                   {hoverHistoryPt && (
                     <g>
                       <line
@@ -1044,8 +1387,8 @@ export function LabControlsCard({
                         strokeOpacity={0.35}
                         strokeWidth={1}
                       />
-                      <circle cx={hoverX} cy={toY(hoverHistoryPt.top)} r={2.6} fill="#FB923C" />
-                      <circle cx={hoverX} cy={toY(hoverHistoryPt.loam)} r={3.2} fill="#5EEAD4" />
+                      {!hiddenSeries.top && <circle cx={hoverX} cy={toY(hoverHistoryPt.top)} r={2.6} fill="#FB923C" />}
+                      {!hiddenSeries.loam && <circle cx={hoverX} cy={toY(hoverHistoryPt.loam)} r={3.2} fill="#5EEAD4" />}
                     </g>
                   )}
                 </svg>
@@ -1056,11 +1399,27 @@ export function LabControlsCard({
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1.5">
-                      <span className="text-[#5EEAD4]">— Root</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-[#FB923C]">— {isNft ? 'Film' : 'Top'}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-[#6E8A7B]">— {isNft ? 'Sump' : 'Sub'}</span>
+                      <button
+                        type="button"
+                        onClick={() => toggleSeries('loam')}
+                        className={`cursor-pointer ${hiddenSeries.loam ? 'opacity-40 line-through' : 'text-[#5EEAD4]'}`}
+                      >
+                        — Root
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleSeries('top')}
+                        className={`cursor-pointer ${hiddenSeries.top ? 'opacity-40 line-through' : 'text-[#FB923C]'}`}
+                      >
+                        — {isNft ? 'Film' : 'Top'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleSeries('sub')}
+                        className={`cursor-pointer ${hiddenSeries.sub ? 'opacity-40 line-through' : 'text-[#6E8A7B]'}`}
+                      >
+                        — {isNft ? 'Sump' : 'Sub'}
+                      </button>
                     </span>
                   )}
                   <span>
@@ -1193,6 +1552,137 @@ export function LabControlsCard({
             </>
           )}
 
+          {chartTab === 'vpd' && (
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2 tabular-nums">
+                <span className="font-label text-label-md text-light-on-surface">
+                  Psychrometric VPD Matrix
+                </span>
+                <span className="font-mono text-mono-sm text-light-primary">
+                  {physics.climate.tempC}°C · {physics.climate.rhPct}% · {physics.climate.vpdKpa} kPa
+                </span>
+              </div>
+              <svg
+                viewBox="0 0 280 112"
+                className="w-full h-28 rounded-sm bg-light-surface-container-low border border-light-outline-variant/60"
+                role="img"
+                aria-label="Psychrometric VPD heatmap of temperature vs relative humidity"
+              >
+                {Array.from({ length: 10 }).map((_, ix) =>
+                  Array.from({ length: 6 }).map((__, iy) => {
+                    const t = 12 + ix * 3;
+                    const rh = 94 - iy * 10.5;
+                    const v = computeVpdAt(t, rh);
+                    const cw = 280 / 10;
+                    const ch = 112 / 6;
+                    return (
+                      <rect
+                        key={`${ix}-${iy}`}
+                        x={ix * cw + 0.5}
+                        y={iy * ch + 0.5}
+                        width={cw - 1}
+                        height={ch - 1}
+                        fill={classifyVpdColor(v)}
+                        fillOpacity={0.3}
+                      />
+                    );
+                  }),
+                )}
+                {cPts.length > 1 && (
+                  <path
+                    d={cPts
+                      .map((p, i) => {
+                        const x = (Math.max(0, Math.min(30, p.tempC - 10)) / 30) * 280;
+                        const y = (Math.max(0, Math.min(68, 98 - p.rhPct)) / 68) * 112;
+                        return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+                      })
+                      .join(' ')}
+                    fill="none"
+                    stroke="#ECFDF5"
+                    strokeOpacity={0.7}
+                    strokeWidth={1.3}
+                  />
+                )}
+                {(() => {
+                  const lx = (Math.max(0, Math.min(30, physics.climate.tempC - 10)) / 30) * 280;
+                  const ly = (Math.max(0, Math.min(68, 98 - physics.climate.rhPct)) / 68) * 112;
+                  return (
+                    <g>
+                      <circle cx={lx} cy={ly} r={6.5} fill="#5EEAD4" fillOpacity={0.3} />
+                      <circle cx={lx} cy={ly} r={3.4} fill="#5EEAD4" stroke="#0c1310" strokeWidth={1.3} />
+                    </g>
+                  );
+                })()}
+              </svg>
+              <div className="flex items-center justify-between font-mono text-[10px] text-light-on-surface-variant tabular-nums">
+                <span>10°C → 40°C (X)</span>
+                <span className="text-light-primary">Green 0.8–1.25 kPa</span>
+                <span>98%→30% RH</span>
+              </div>
+            </div>
+          )}
+
+          {chartTab === 'light' && (
+            <div className="flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-2 tabular-nums">
+                <span className="font-label text-label-md text-light-on-surface">
+                  Photosynthesis &amp; PAR
+                </span>
+                <span className="font-mono text-mono-sm text-light-primary">
+                  {physics.photosynthesisUmol} µmol · {physics.climate.parUmol} PAR
+                </span>
+              </div>
+              <svg
+                viewBox={`0 0 ${chartW} ${chartH}`}
+                className="w-full h-20 overflow-visible cursor-crosshair"
+                role="img"
+                aria-label="Canopy net photosynthesis and PAR irradiance"
+                onMouseLeave={() => setHoverIdx(null)}
+                onMouseMove={handleSvgMouseMove(pts.length)}
+              >
+                <line
+                  x1={0}
+                  y1={photoZeroY}
+                  x2={chartW}
+                  y2={photoZeroY}
+                  stroke="#33443A"
+                  strokeDasharray="3 3"
+                  strokeWidth={1}
+                />
+                <path
+                  d={buildSeriesPath(pts, (p) => toParY(p.par ?? physics.climate.parUmol))}
+                  fill="none"
+                  stroke="#FB923C"
+                  strokeWidth={1.5}
+                />
+                <path
+                  d={buildSeriesPath(pts, (p) => toPhotoY(p.photo ?? physics.photosynthesisUmol))}
+                  fill="none"
+                  stroke="#86EFAC"
+                  strokeWidth={2}
+                />
+              </svg>
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
+                  <span className="text-light-on-surface-variant">Daily Light Integral (DLI)</span>
+                  <span className="text-light-primary">
+                    {physics.climate.dliMolSqM} / 18 mol/m²d
+                  </span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-light-surface-container overflow-hidden">
+                  <div
+                    className="h-full bg-amber-400 transition-all duration-300"
+                    style={{ width: `${Math.min(100, Math.round((physics.climate.dliMolSqM / 18) * 100))}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between font-mono text-[11px] text-light-on-surface-variant tabular-nums">
+                  <span>CO₂: {physics.climate.co2Ppm} ppm</span>
+                  <span>LAI: {physics.lai}</span>
+                </div>
+              </div>
+            </div>
+          )}
+
           {chartTab === 'balance' && (
             <>
               {/* Water & Nutrient Flux Balance Chart */}
@@ -1299,7 +1789,26 @@ export function LabControlsCard({
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 pt-3 border-t border-light-outline-variant tabular-nums">
+              {/* Proportional Water Partition Bar (ETc vs Retained vs Drained) */}
+              {(() => {
+                const applied = Math.max(0.1, physics.appliedLiters);
+                const drainedPct = Math.min(100, Math.round((physics.leachedLiters / applied) * 100));
+                const usedPct = Math.max(0, 100 - drainedPct);
+                return (
+                  <div className="flex flex-col gap-1 pt-2 border-t border-light-outline-variant/60">
+                    <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
+                      <span className="text-light-primary">Crop / Root {usedPct}%</span>
+                      <span className="text-light-secondary">Drained {drainedPct}%</span>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-light-surface-container overflow-hidden flex">
+                      <div className="h-full bg-light-primary" style={{ width: `${usedPct}%` }} />
+                      <div className="h-full bg-light-secondary" style={{ width: `${drainedPct}%` }} />
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="grid grid-cols-3 gap-2 pt-2.5 border-t border-light-outline-variant tabular-nums">
                 <div>
                   <span className="font-label text-label-sm text-light-on-surface-variant block">
                     Applied
@@ -1573,6 +2082,30 @@ export function LabControlsCard({
               </dd>
             </div>
           </dl>
+          {/* Full Time-Series Export Button */}
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-light-outline-variant">
+            <span className="font-mono text-[11px] text-light-on-surface-variant tabular-nums">
+              {pts.length} logged points
+            </span>
+            <button
+              type="button"
+              onClick={handleExportHistoryCsv}
+              className="ui-btn ui-btn-surface px-2.5 py-1 text-[11px] hover:text-light-primary"
+            >
+              Export History CSV
+            </button>
+          </div>
+
+          <ExpandedChartModal
+            open={expandModalOpen}
+            activeTab={chartTab}
+            onChangeTab={setChartTab}
+            onClose={() => setExpandModalOpen(false)}
+            simState={simState}
+            physics={physics}
+            baseline={baseline}
+            onExportHistoryCsv={handleExportHistoryCsv}
+          />
         </>
       )}
     </div>

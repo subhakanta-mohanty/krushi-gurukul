@@ -541,7 +541,7 @@ export function createWovenWeedMatMaps(
 export function createOutdoorEnvironmentMap(
   renderer: THREE.WebGLRenderer,
   disposables: Array<{ dispose: () => void }>,
-  mode: 'day' | 'golden' | 'night' = 'day',
+  mode: 'day' | 'golden' | 'overcast' | 'night' = 'day',
 ): THREE.Texture | null {
   try {
     const envScene = new THREE.Scene();
@@ -558,27 +558,38 @@ export function createOutdoorEnvironmentMap(
             sunGain: 2.1,
             haloGain: 0.42,
           }
-        : mode === 'night'
+        : mode === 'overcast'
           ? {
-              zenith: new THREE.Vector3(0.03, 0.06, 0.1),
-              horizon: new THREE.Vector3(0.07, 0.11, 0.12),
-              ground: new THREE.Vector3(0.04, 0.06, 0.05),
-              sunDir: new THREE.Vector3(-0.45, 0.62, -0.52).normalize(),
-              sunCol: new THREE.Vector3(0.72, 0.85, 1.0),
-              sunPow: 42.0,
-              sunGain: 0.9,
-              haloGain: 0.12,
+              zenith: new THREE.Vector3(0.42, 0.49, 0.54),
+              horizon: new THREE.Vector3(0.56, 0.62, 0.64),
+              ground: new THREE.Vector3(0.12, 0.15, 0.13),
+              sunDir: new THREE.Vector3(0.25, 0.85, 0.35).normalize(),
+              sunCol: new THREE.Vector3(0.84, 0.89, 0.92),
+              sunPow: 6.0,
+              sunGain: 0.55,
+              haloGain: 0.24,
             }
-          : {
-              zenith: new THREE.Vector3(0.28, 0.54, 0.82),
-              horizon: new THREE.Vector3(0.76, 0.84, 0.82),
-              ground: new THREE.Vector3(0.16, 0.22, 0.14),
-              sunDir: new THREE.Vector3(0.55, 0.68, 0.48).normalize(),
-              sunCol: new THREE.Vector3(1.0, 0.94, 0.8),
-              sunPow: 36.0,
-              sunGain: 2.4,
-              haloGain: 0.35,
-            };
+          : mode === 'night'
+            ? {
+                zenith: new THREE.Vector3(0.03, 0.06, 0.1),
+                horizon: new THREE.Vector3(0.07, 0.11, 0.12),
+                ground: new THREE.Vector3(0.04, 0.06, 0.05),
+                sunDir: new THREE.Vector3(-0.45, 0.62, -0.52).normalize(),
+                sunCol: new THREE.Vector3(0.72, 0.85, 1.0),
+                sunPow: 42.0,
+                sunGain: 0.9,
+                haloGain: 0.12,
+              }
+            : {
+                zenith: new THREE.Vector3(0.28, 0.54, 0.82),
+                horizon: new THREE.Vector3(0.76, 0.84, 0.82),
+                ground: new THREE.Vector3(0.16, 0.22, 0.14),
+                sunDir: new THREE.Vector3(0.55, 0.68, 0.48).normalize(),
+                sunCol: new THREE.Vector3(1.0, 0.94, 0.8),
+                sunPow: 36.0,
+                sunGain: 2.4,
+                haloGain: 0.35,
+              };
 
     const domeGeo = new THREE.SphereGeometry(20, 32, 16);
     const domeMat = new THREE.ShaderMaterial({

@@ -13,6 +13,8 @@ import {
  * 5. Pulsing 3D diagnostic beacon locating active fault injection hardware
  */
 
+import { evalHorizonWave } from './soilProfile3D';
+
 export interface ScientificOverlayUpdateCtx {
   cloudCoverPct: number;
   windMs: number;
@@ -20,8 +22,15 @@ export interface ScientificOverlayUpdateCtx {
   sunDayFactor: number;
   padSideTempC: number;
   fanSideTempC: number;
+  topsoilVwc: number;
   loamVwc: number;
+  subsoilVwc: number;
+  matricKpa: number;
   ecDsM: number;
+  darcyFluxTopLoamMmHr: number;
+  darcyFluxLoamSubMmHr: number;
+  lateralSpread: number;
+  fertigationMode?: string;
   irrigationActive: boolean;
   soilDepthM: number;
   isOpenFurrow: boolean;
@@ -113,8 +122,8 @@ function createSoilSliceTexture(
   disposables: Array<{ dispose: () => void }>,
 ): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture } {
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 128;
+  canvas.width = 512;
+  canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -134,7 +143,7 @@ export function buildScientificOverlays(params: {
 
   // 1. Drifting Cloud Shadow Layer sweeping smoothly across ground & apron
   const cloudTex = createCloudShadowTexture(disposables);
-  const cloudShadowGeo = new THREE.PlaneGeometry(34, 34);
+  const cloudShadowGeo = new THREE.PlaneGeometry(68, 68);
   const cloudShadowMat = new THREE.MeshBasicMaterial({
     map: cloudTex,
     transparent: true,
@@ -171,7 +180,7 @@ export function buildScientificOverlays(params: {
   const pressureTex = createPressureGradientTexture(disposables);
   const pressureSleevesGroup = new THREE.Group();
   pressureSleevesGroup.visible = false;
-  const sleeveGeo = new THREE.CylinderGeometry(0.032, 0.032, 4.35, 10, 1, true);
+  const sleeveGeo = new THREE.CylinderGeometry(0.032, 0.032, slabD - 0.45, 10, 1, true);
   const sleeveMatNormal = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
@@ -270,35 +279,205 @@ export function buildScientificOverlays(params: {
     tex.needsUpdate = true;
   };
 
-  const redrawSoilSlice = (loamVwc: number, ecDsM: number, soilSliceZ: number) => {
-    const key = `${Math.round(loamVwc)}-${ecDsM.toFixed(1)}-${soilSliceZ.toFixed(2)}`;
+  const drawFluxArrow = (
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    fluxMmHr: number,
+    color: string,
+  ) => {
+    const mag = Math.min(26, Math.max(8, Math.abs(fluxMmHr) * 9));
+    const dir = fluxMmHr >= 0 ? 1 : -1; // +1 downward percolation, -1 upward capillary wicking
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x, y - dir * mag * 0.5);
+    ctx.lineTo(x, y + dir * mag * 0.5);
+    ctx.stroke();
+
+    const tipY = y + dir * mag * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(x, tipY + dir * 4);
+    ctx.lineTo(x - 4.5, tipY - dir * 3);
+    ctx.lineTo(x + 4.5, tipY - dir * 3);
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  const redrawSoilSlice = (ctxData: ScientificOverlayUpdateCtx) => {
+    const mode = ctxData.options.soilOverlayMode ?? 'moisture';
+    const soilSliceZ = ctxData.options.soilSliceZ;
+    const tProf = ctxData.metrics.soilThermal;
+    const key = [
+      mode,
+      Math.round(ctxData.topsoilVwc),
+      Math.round(ctxData.loamVwc),
+      Math.round(ctxData.subsoilVwc),
+      Math.round(ctxData.matricKpa),
+      ctxData.ecDsM.toFixed(1),
+      ctxData.darcyFluxTopLoamMmHr.toFixed(1),
+      ctxData.darcyFluxLoamSubMmHr.toFixed(1),
+      ctxData.lateralSpread.toFixed(2),
+      tProf.surface5cmC.toFixed(1),
+      tProf.bedrock65cmC.toFixed(1),
+      soilSliceZ.toFixed(2),
+      ctxData.fertigationMode ?? '',
+    ].join('|');
     if (key === lastSliceKey) return;
     lastSliceKey = key;
+
     const { ctx, canvas, tex } = sliceCanvas;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const W = canvas.width;
+    const H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
 
-    ctx.fillStyle = 'rgba(10, 20, 26, 0.42)';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    // Draw 4 overlapping radial wetting bulbs beneath bedXs
-    const wetStrength = THREE.MathUtils.clamp((loamVwc - 14) / 34, 0.12, 1.0);
-    const bulbHue = ecDsM > 2.8 ? '251, 146, 60' : '56, 189, 248';
-    for (const bx of bedXs) {
-      const px = ((bx + slabW / 2) / slabW) * canvas.width;
-      const radX = 24 + wetStrength * 22;
-      const radY = 36 + wetStrength * 64;
-      const g = ctx.createRadialGradient(px, 8, 4, px, 22, Math.max(radX, radY));
-      g.addColorStop(0.0, `rgba(14, 165, 233, ${0.42 + wetStrength * 0.45})`);
-      g.addColorStop(0.55, `rgba(${bulbHue}, ${0.22 + wetStrength * 0.34})`);
-      g.addColorStop(1.0, 'rgba(14, 165, 233, 0.0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    // Base tomographic backdrop
+    if (mode === 'thermal') {
+      const tempToColor = (tc: number) => {
+        const tNorm = THREE.MathUtils.clamp((tc - 12) / 24, 0, 1);
+        const r = Math.round(THREE.MathUtils.lerp(28, 239, Math.pow(tNorm, 0.85)));
+        const g = Math.round(THREE.MathUtils.lerp(120, 92, Math.abs(tNorm - 0.5) * 1.9));
+        const b = Math.round(THREE.MathUtils.lerp(225, 42, tNorm));
+        return `rgba(${r}, ${g}, ${b}, 0.72)`;
+      };
+      const tg = ctx.createLinearGradient(0, 28, 0, H);
+      tg.addColorStop(0.0, tempToColor(tProf.surface5cmC));
+      tg.addColorStop(0.38, tempToColor(tProf.loam25cmC));
+      tg.addColorStop(0.74, tempToColor(tProf.subsoil48cmC));
+      tg.addColorStop(1.0, tempToColor(tProf.bedrock65cmC));
+      ctx.fillStyle = tg;
+      ctx.fillRect(0, 0, W, H);
+    } else {
+      ctx.fillStyle = mode === 'salinity' ? 'rgba(22, 16, 14, 0.56)' : 'rgba(10, 20, 26, 0.52)';
+      ctx.fillRect(0, 0, W, H);
     }
 
-    ctx.fillStyle = 'rgba(224, 242, 254, 0.94)';
-    ctx.font = 'bold 13px monospace';
+    const zWorld = soilSliceZ * (slabD * 0.45);
+    const wetStrength = THREE.MathUtils.clamp((ctxData.loamVwc - 14) / 34, 0.14, 1.0);
+    const spread = THREE.MathUtils.clamp(ctxData.lateralSpread, 0.65, 1.45);
+    const isFlush = ctxData.fertigationMode === 'flush';
+
+    // Volumetric plumes + matric potential psi_m iso-contours beneath each bed emitter
+    for (const bx of bedXs) {
+      const px = ((bx + slabW / 2) / slabW) * W;
+      const radX = (34 + wetStrength * 34) * spread;
+      const radY = (64 + wetStrength * 92) / Math.sqrt(spread);
+
+      if (mode === 'moisture') {
+        ctx.save();
+        ctx.translate(px, 34);
+        ctx.scale(radX / 60, radY / 60);
+        const g = ctx.createRadialGradient(0, 0, 5, 0, 12, 62);
+        g.addColorStop(0.0, `rgba(14, 165, 233, ${0.46 + wetStrength * 0.42})`);
+        g.addColorStop(0.5, `rgba(45, 212, 191, ${0.26 + wetStrength * 0.34})`);
+        g.addColorStop(1.0, 'rgba(14, 165, 233, 0.0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 10, 64, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        // Concentric dashed matric potential (psi_m kPa) iso-contour lines
+        const contours = [
+          { f: 0.42, label: `${Math.round(ctxData.matricKpa * 0.45)}kPa`, stroke: 'rgba(186, 230, 253, 0.85)' },
+          { f: 0.72, label: `${Math.round(ctxData.matricKpa)}kPa`, stroke: 'rgba(94, 234, 212, 0.7)' },
+          { f: 1.0, label: '', stroke: 'rgba(56, 189, 248, 0.42)' },
+        ];
+        ctx.save();
+        ctx.setLineDash([4, 3]);
+        ctx.lineWidth = 1.2;
+        contours.forEach((c) => {
+          ctx.strokeStyle = c.stroke;
+          ctx.beginPath();
+          ctx.ellipse(px, 38 + radY * c.f * 0.2, radX * c.f, radY * c.f * 0.72, 0, 0, Math.PI);
+          ctx.stroke();
+        });
+        ctx.restore();
+      } else if (mode === 'salinity') {
+        const ecFrac = THREE.MathUtils.clamp((ctxData.ecDsM - 1.0) / 3.5, 0.12, 1.0);
+        ctx.save();
+        ctx.translate(px, isFlush ? 95 : 44);
+        ctx.scale((radX * 1.05) / 60, (radY * 0.88) / 60);
+        const g = ctx.createRadialGradient(0, 0, 6, 0, 8, 62);
+        if (isFlush) {
+          g.addColorStop(0.0, 'rgba(56, 189, 248, 0.72)');
+          g.addColorStop(0.55, `rgba(251, 146, 60, ${0.35 + ecFrac * 0.4})`);
+          g.addColorStop(1.0, 'rgba(239, 68, 68, 0.0)');
+        } else {
+          g.addColorStop(0.0, `rgba(249, 115, 22, ${0.42 + ecFrac * 0.46})`);
+          g.addColorStop(0.55, `rgba(251, 191, 36, ${0.26 + ecFrac * 0.35})`);
+          g.addColorStop(1.0, 'rgba(249, 115, 22, 0.0)');
+        }
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 8, 64, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Live Richards / Darcy-Buckingham directional flux arrows between horizons
+      const q1 = ctxData.darcyFluxTopLoamMmHr;
+      const q2 = ctxData.darcyFluxLoamSubMmHr;
+      if (Math.abs(q1) > 0.04) {
+        drawFluxArrow(ctx, px, 96, q1, q1 >= 0 ? '#7dd3fc' : '#6ee7b7');
+      }
+      if (Math.abs(q2) > 0.04) {
+        drawFluxArrow(ctx, px, 178, q2, q2 >= 0 ? '#38bdf8' : '#34d399');
+      }
+    }
+
+    // Undulating pedological horizon strata seams (O/Ap, B1, B2)
+    const drawWavyStratum = (baseY: number, phase: number, color: string, label: string) => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      for (let i = 0; i <= 48; i++) {
+        const u = i / 48;
+        const xWorld = (u - 0.5) * slabW;
+        const yOff = evalHorizonWave(xWorld, zWorld, phase) * 7.5;
+        const sx = u * W;
+        const sy = baseY + yOff;
+        if (i === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      }
+      ctx.stroke();
+      ctx.fillStyle = color;
+      ctx.font = 'bold 11px monospace';
+      ctx.textAlign = 'right';
+      ctx.fillText(label, W - 8, baseY - 5);
+    };
+    drawWavyStratum(78, 1.2, 'rgba(94, 234, 212, 0.82)', 'Ap → B1');
+    drawWavyStratum(158, 2.7, 'rgba(56, 189, 248, 0.78)', 'B1 → B2');
+    drawWavyStratum(232, 4.1, 'rgba(251, 146, 60, 0.78)', 'B2 → C/R');
+
+    // Thermal isotherm labels on left edge in thermal mode
+    if (mode === 'thermal') {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.font = 'bold 11px monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(`-5cm  ${tProf.surface5cmC.toFixed(1)}°C`, 10, 56);
+      ctx.fillText(`-25cm ${tProf.loam25cmC.toFixed(1)}°C`, 10, 122);
+      ctx.fillText(`-48cm ${tProf.subsoil48cmC.toFixed(1)}°C`, 10, 198);
+      ctx.fillText(`-65cm ${tProf.bedrock65cmC.toFixed(1)}°C`, 10, 246);
+    }
+
+    // Crisp dark top scientific HUD strip
+    ctx.fillStyle = 'rgba(9, 15, 19, 0.86)';
+    ctx.fillRect(0, 0, W, 28);
+    ctx.fillStyle = '#5eead4';
+    ctx.fillRect(0, 27, W, 1);
+
+    ctx.fillStyle = 'rgba(224, 242, 254, 0.96)';
+    ctx.font = 'bold 12px monospace';
     ctx.textAlign = 'left';
-    ctx.fillText(`Z=${(soilSliceZ * 2.15).toFixed(2)}m   VWC ${Math.round(loamVwc)}%   EC ${ecDsM.toFixed(1)}`, 10, 20);
+    const modeTag = mode === 'salinity' ? 'EC/NO3' : mode === 'thermal' ? 'THERM' : 'HYDRO';
+    const qSign = ctxData.darcyFluxTopLoamMmHr >= 0 ? '↓' : '↑';
+    ctx.fillText(
+      `[${modeTag}] Z=${(soilSliceZ * 2.15).toFixed(2)}m · VWC ${Math.round(ctxData.loamVwc)}% · ψm ${Math.round(ctxData.matricKpa)}kPa · EC ${ctxData.ecDsM.toFixed(1)} · q ${qSign}${Math.abs(ctxData.darcyFluxTopLoamMmHr).toFixed(1)}mm/h`,
+      10,
+      18,
+    );
     tex.needsUpdate = true;
   };
 
@@ -342,14 +521,14 @@ export function buildScientificOverlays(params: {
       sleeveMatGrad.opacity = isFaulty ? 0.88 : 0.68;
     }
 
-    // 4. Sliding soil wetting-bulb slice plane
+    // 4. Sliding hydro-tomography cross-section slice plane
     sliceGroup.visible = ctx.options.showSoilSlice && !ctx.isNft;
     if (sliceGroup.visible) {
       const h = Math.max(0.45, ctx.soilDepthM);
       slicePlane.scale.y = h;
       sliceBorder.scale.y = h;
       sliceGroup.position.set(0, -h * 0.5, ctx.options.soilSliceZ * (slabD * 0.45));
-      redrawSoilSlice(ctx.loamVwc, ctx.ecDsM, ctx.options.soilSliceZ);
+      redrawSoilSlice(ctx);
     }
 
     // 5. Pulsing fault beacon locating active fault hardware

@@ -3,6 +3,23 @@ import { PhysicsSnapshot } from '../types/classroom';
 export type RipenessStage = 'Mature Green' | 'Breaker' | 'Turning' | 'Pink' | 'Red Ripe';
 export type MarketGrade = 'Grade A Export' | 'Grade B Local' | 'Processing' | 'Spoiled';
 
+export interface GradeSplit {
+  gradeAPct: number;
+  gradeBPct: number;
+  processingPct: number;
+}
+
+export interface DispatchRecord {
+  id: string;
+  label: string;
+  cropName: string;
+  weightKg: number;
+  grade: MarketGrade;
+  pricePerKg: number;
+  revenueUsd: number;
+  day: number;
+}
+
 export interface StoredBatch {
   id: string;
   label: string;
@@ -16,6 +33,8 @@ export interface StoredBatch {
   qualityPct: number;
   shelfLifeDays: number;
   grade: MarketGrade;
+  brixDeg?: number;
+  gradeSplit?: GradeSplit;
 }
 
 export interface FarmerMaintenanceTask {
@@ -39,6 +58,9 @@ export interface WarehouseState {
   totalHarvestedKg: number;
   totalDispatchedKg: number;
   totalRevenueUsd: number;
+  totalEnergyCostUsd: number;
+  totalSpoiledKg: number;
+  dispatchLog: DispatchRecord[];
   batches: StoredBatch[];
   maintenance: FarmerMaintenanceTask[];
   transferPulse: number; // 0..1 trolley animation progress after harvest
@@ -71,6 +93,18 @@ export const INITIAL_MAINTENANCE_TASKS: FarmerMaintenanceTask[] = [
     benefit: 'Ensures accurate nutrient dosing & hygiene',
     completed: false,
   },
+  {
+    id: 'footbath',
+    label: 'Refresh entry disinfectant footbath mat',
+    benefit: 'Blocks soil-borne pathogens at vestibule',
+    completed: false,
+  },
+  {
+    id: 'ipm-scout',
+    label: 'Service sticky cards & Tuta pheromone trap',
+    benefit: 'Cuts whitefly, thrips & Tuta absoluta risk',
+    completed: false,
+  },
 ];
 
 export function createInitialWarehouseState(): WarehouseState {
@@ -88,6 +122,9 @@ export function createInitialWarehouseState(): WarehouseState {
     totalHarvestedKg: 48,
     totalDispatchedKg: 0,
     totalRevenueUsd: 0,
+    totalEnergyCostUsd: 2.1,
+    totalSpoiledKg: 0,
+    dispatchLog: [],
     batches: [
       {
         id: 'B-101',
@@ -102,6 +139,8 @@ export function createInitialWarehouseState(): WarehouseState {
         qualityPct: 96,
         shelfLifeDays: 13.4,
         grade: 'Grade A Export',
+        brixDeg: 5.4,
+        gradeSplit: { gradeAPct: 82, gradeBPct: 14, processingPct: 4 },
       },
       {
         id: 'B-102',
@@ -116,6 +155,8 @@ export function createInitialWarehouseState(): WarehouseState {
         qualityPct: 98,
         shelfLifeDays: 16.8,
         grade: 'Grade A Export',
+        brixDeg: 5.1,
+        gradeSplit: { gradeAPct: 86, gradeBPct: 11, processingPct: 3 },
       },
     ],
     maintenance: INITIAL_MAINTENANCE_TASKS.map((t) => ({ ...t })),
@@ -208,7 +249,7 @@ function gradeFromBatch(qualityPct: number, chillingPct: number): MarketGrade {
   return 'Grade A Export';
 }
 
-function pricePerKg(grade: MarketGrade): number {
+export function pricePerKg(grade: MarketGrade): number {
   switch (grade) {
     case 'Grade A Export':
       return 2.6;
@@ -219,6 +260,47 @@ function pricePerKg(grade: MarketGrade): number {
     default:
       return 0;
   }
+}
+
+export function estimateGradeSplit(brixDeg: number, berRiskPct: number): GradeSplit {
+  const berPenalty = clamp(berRiskPct * 0.65, 0, 52);
+  const brixBonus = clamp((brixDeg - 4.2) * 8, -12, 14);
+  const gradeAPct = Math.round(clamp(78 + brixBonus - berPenalty, 15, 92));
+  const processingPct = Math.round(clamp(4 + berPenalty * 0.45, 2, 48));
+  const gradeBPct = Math.max(0, 100 - gradeAPct - processingPct);
+  return { gradeAPct, gradeBPct, processingPct };
+}
+
+export interface ShelfLifeCurvePoint {
+  day: number;
+  currentQuality: number;
+  idealQuality: number;
+}
+
+/**
+ * Projects 14-day Arrhenius quality retention curve comparing current chamber temp & C2H4
+ * against the UC Davis ideal benchmark (12.5°C, 0.35 ppm C2H4).
+ */
+export function computeShelfLifeProjection(
+  chamberTempC: number,
+  ethylenePpm: number,
+  startQualityPct = 96,
+): ShelfLifeCurvePoint[] {
+  const curResp = computeRespirationRate(chamberTempC, 'Red Ripe');
+  const idealResp = computeRespirationRate(12.5, 'Red Ripe');
+  const chillPenalty = chamberTempC < 10 ? (10 - chamberTempC) * 4.2 : 0;
+  const curDecayDay = (curResp / 12) * 1.08 * (1 + ethylenePpm * 0.2) + chillPenalty;
+  const idealDecayDay = (idealResp / 12) * 1.08 * 1.07;
+
+  const pts: ShelfLifeCurvePoint[] = [];
+  for (let d = 0; d <= 14; d += 2) {
+    pts.push({
+      day: d,
+      currentQuality: Math.round(clamp(startQualityPct - curDecayDay * d, 0, 100)),
+      idealQuality: Math.round(clamp(startQualityPct - idealDecayDay * d, 0, 100)),
+    });
+  }
+  return pts;
 }
 
 /**
@@ -304,6 +386,12 @@ export function stepWarehousePhysics(
   const coolingLoadKw = Number(clamp(envelopeKw + respHeatKw + fieldHeatKw + scrubberKw + hydroKw, 0.18, 4.2).toFixed(2));
   const dailyEnergyKwh = Number((coolingLoadKw * 16.5).toFixed(1));
 
+  // Accumulate commercial farm cold-chain power tariff ($0.14 / kWh)
+  const energyDeltaUsd = coolingLoadKw * h * 0.14;
+  const totalEnergyCostUsd = Number(((prev.totalEnergyCostUsd ?? 0) + energyDeltaUsd).toFixed(2));
+
+  let newlySpoiledKg = 0;
+
   // Evolve each stored batch
   const batches: StoredBatch[] = prev.batches.map((b) => {
     const coolRate = prev.hydroCoolerOn ? 1.9 : 0.52;
@@ -331,6 +419,11 @@ export function stepWarehousePhysics(
     const tempShelfFactor = clamp(13.5 / Math.max(4.5, resp), 0.22, 1.45);
     const shelfLifeDays = Number(clamp(baseDays * tempShelfFactor * (1 / ethMult), 0, 22).toFixed(1));
 
+    const nextGrade = gradeFromBatch(qualityPct, chillingInjuryPct);
+    if (b.grade !== 'Spoiled' && nextGrade === 'Spoiled') {
+      newlySpoiledKg += b.weightKg;
+    }
+
     return {
       ...b,
       coreTempC,
@@ -338,7 +431,7 @@ export function stepWarehousePhysics(
       chillingInjuryPct,
       qualityPct,
       shelfLifeDays,
-      grade: gradeFromBatch(qualityPct, chillingInjuryPct),
+      grade: nextGrade,
     };
   });
 
@@ -357,6 +450,8 @@ export function stepWarehousePhysics(
     respirationMgCo2KgH: meanResp,
     coolingLoadKw,
     dailyEnergyKwh,
+    totalEnergyCostUsd,
+    totalSpoiledKg: Math.round((prev.totalSpoiledKg ?? 0) + newlySpoiledKg),
     batches,
     transferPulse,
   };
@@ -366,12 +461,16 @@ export function harvestTomatoBatch(
   prev: WarehouseState,
   physics: PhysicsSnapshot,
   cropLabel: string,
+  brixDeg = 5.2,
+  berRiskPct = 6,
 ): WarehouseState {
   const ripeness = getRipenessFromGrowth(physics.growthProgress);
   const weightKg = Math.round(clamp(physics.biomassKgSqM * 5.2 + 8, 10, 65));
-  const nextNum = 101 + prev.batches.length + Math.round(prev.totalDispatchedKg / 20);
+  const nextNum = 101 + prev.batches.length + (prev.dispatchLog?.length ?? 0);
   const fieldTemp = clamp(physics.climate.tempC + 2.2, 14, 34);
   const initialShelf = ripeness === 'Mature Green' ? 20.0 : ripeness === 'Breaker' ? 17.5 : 14.0;
+  const gradeSplit = estimateGradeSplit(brixDeg, berRiskPct);
+  const initialQuality = Math.round(clamp(99 - berRiskPct * 0.25, 74, 99));
 
   const newBatch: StoredBatch = {
     id: `B-${nextNum}-${Date.now().toString(36).slice(-3)}`,
@@ -383,9 +482,11 @@ export function harvestTomatoBatch(
     coreTempC: Number(fieldTemp.toFixed(1)),
     weightLossPct: 0,
     chillingInjuryPct: 0,
-    qualityPct: 99,
+    qualityPct: initialQuality,
     shelfLifeDays: initialShelf,
-    grade: 'Grade A Export',
+    grade: gradeFromBatch(initialQuality, 0),
+    brixDeg: Number(brixDeg.toFixed(1)),
+    gradeSplit,
   };
 
   return {
@@ -396,15 +497,31 @@ export function harvestTomatoBatch(
   };
 }
 
-export function dispatchBatch(prev: WarehouseState, batchId: string): WarehouseState {
+export function dispatchBatch(
+  prev: WarehouseState,
+  batchId: string,
+  currentDay = 0,
+): WarehouseState {
   const target = prev.batches.find((b) => b.id === batchId);
   if (!target) return prev;
   const sellableKg = target.weightKg * (1 - target.weightLossPct / 100);
-  const revenue = Math.round(sellableKg * pricePerKg(target.grade));
+  const unitPrice = pricePerKg(target.grade);
+  const revenue = Math.round(sellableKg * unitPrice);
+  const record: DispatchRecord = {
+    id: `D-${Date.now().toString(36)}`,
+    label: target.label,
+    cropName: target.cropName,
+    weightKg: target.weightKg,
+    grade: target.grade,
+    pricePerKg: unitPrice,
+    revenueUsd: revenue,
+    day: currentDay || target.harvestDay,
+  };
   return {
     ...prev,
     totalDispatchedKg: Math.round(prev.totalDispatchedKg + target.weightKg),
     totalRevenueUsd: prev.totalRevenueUsd + revenue,
+    dispatchLog: [record, ...(prev.dispatchLog ?? [])].slice(0, 12),
     batches: prev.batches.filter((b) => b.id !== batchId),
   };
 }
@@ -447,9 +564,21 @@ export function sanitizeWarehouseState(raw?: Partial<WarehouseState>): Warehouse
       typeof raw.totalRevenueUsd === 'number' && raw.totalRevenueUsd >= 0
         ? raw.totalRevenueUsd
         : base.totalRevenueUsd,
+    totalEnergyCostUsd:
+      typeof raw.totalEnergyCostUsd === 'number' && raw.totalEnergyCostUsd >= 0
+        ? raw.totalEnergyCostUsd
+        : base.totalEnergyCostUsd,
+    totalSpoiledKg:
+      typeof raw.totalSpoiledKg === 'number' && raw.totalSpoiledKg >= 0
+        ? raw.totalSpoiledKg
+        : base.totalSpoiledKg,
+    dispatchLog: Array.isArray(raw.dispatchLog) ? raw.dispatchLog.slice(0, 12) : base.dispatchLog,
     batches: Array.isArray(raw.batches) ? raw.batches.slice(0, 8) : base.batches,
-    maintenance: Array.isArray(raw.maintenance) && raw.maintenance.length === INITIAL_MAINTENANCE_TASKS.length
-      ? raw.maintenance
+    maintenance: Array.isArray(raw.maintenance)
+      ? base.maintenance.map((task) => {
+          const saved = raw.maintenance?.find((m) => m && m.id === task.id);
+          return saved ? { ...task, completed: Boolean(saved.completed) } : task;
+        })
       : base.maintenance,
     transferPulse: 0,
     autoSetupMode: typeof raw.autoSetupMode === 'boolean' ? raw.autoSetupMode : false,

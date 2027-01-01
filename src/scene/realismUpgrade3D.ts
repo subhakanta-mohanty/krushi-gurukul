@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { createMultiBladeGrassGeometry } from './worldAndBotany3D';
+import { attachPbrWaterShader } from './graphicsShaders3D';
 
 /**
  * High-craft photorealism upgrade layer for Krushi Gurukul:
@@ -26,6 +27,8 @@ export interface RealismUpgradeContext {
   showPolyhouse: boolean;
   isOpenFurrow: boolean;
   isPlaying: boolean;
+  sunDir?: THREE.Vector3;
+  skyColor?: THREE.Color;
 }
 
 export interface RealismUpgradeRig {
@@ -462,6 +465,13 @@ export function buildRealismUpgrade(params: {
     transparent: true,
     opacity: 0.0,
     depthWrite: false,
+  });
+  const puddleWaterUniforms = attachPbrWaterShader(puddleMat, 'puddle', {
+    shallowColor: 0x3b5869,
+    deepColor: 0x162733,
+    rippleScale: 7.4,
+    rainRingScale: 2.8,
+    isPuddle: true,
   });
   const puddleSpecs: Array<[number, number, number, number, number]> = [
     [polyW + 0.32, 0.25, 0.42, 0.95, 0.12],
@@ -1085,8 +1095,19 @@ export function buildRealismUpgrade(params: {
     wetness = THREE.MathUtils.damp(wetness, targetWet, rate, delta);
 
     // Reflective rain puddles emerge & glint when wet
-    puddleMat.opacity = wetness * (ctx.isDay ? 0.56 : 0.42);
-    puddleMat.roughness = 0.04 + (1 - wetness) * 0.3;
+    puddleMat.opacity = wetness * (ctx.isDay ? 0.64 : 0.48);
+    puddleMat.roughness = 0.04 + (1 - wetness) * 0.28;
+    puddleWaterUniforms.uTime.value = elapsed;
+    puddleWaterUniforms.uRain.value = THREE.MathUtils.clamp(ctx.rainMmHr / 6.0, 0, 1);
+    puddleWaterUniforms.uWind.value = THREE.MathUtils.clamp(ctx.windMs / 4.0, 0.15, 1.4);
+    if (ctx.sunDir) {
+      puddleWaterUniforms.uSunDir.value.copy(ctx.sunDir);
+    }
+    if (ctx.skyColor) {
+      puddleWaterUniforms.uSkyColor.value.copy(ctx.skyColor);
+    } else {
+      puddleWaterUniforms.uSkyColor.value.setHex(ctx.isDay ? 0x6ea8c9 : 0x15222c);
+    }
 
     // Animated raindrop ripple rings & eave drip splashes
     const rainActive = ctx.rainMmHr > 0.2;

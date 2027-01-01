@@ -1,6 +1,6 @@
 export type ViewMode = 'polyhouse' | 'soil' | 'moisture';
 
-export type NavSection = 'labs' | 'plan' | 'guide' | 'models';
+export type NavSection = 'labs' | 'photosynthesis' | 'plan' | 'guide' | 'models';
 
 export type FarmModelId = 'polyhouse-drip' | 'hydroponic-nft' | 'open-furrow';
 
@@ -20,12 +20,18 @@ export type ClimateProfileId = 'balanced' | 'propagation' | 'cool-dry';
 
 export type CameraPreset =
   | 'isometric'
-  | 'profile'
-  | 'topdown'
+  | 'panorama'
   | 'interior'
+  | 'walkthrough'
+  | 'sky-sun'
+  | 'crop-macro'
+  | 'utility'
   | 'weather'
   | 'warehouse'
-  | 'warehouse-inside';
+  | 'warehouse-inside'
+  | 'photosynthesis'
+  | 'profile'
+  | 'topdown';
 
 export type HealthState = 'OPTIMAL' | 'OVER-SATURATED' | 'DRY STRESS';
 
@@ -78,6 +84,14 @@ export interface PolyhouseClimateState {
   dliMolSqM: number; // Cumulative Daily Light Integral (mol m-2 d-1)
   padSideTempC: number; // Front cooling pad microclimate temp (°C)
   fanSideTempC: number; // Rear exhaust fan microclimate temp (°C)
+  pressureKpa?: number; // Local barometric pressure (kPa)
+  wetBulbC?: number; // Stull wet-bulb temperature (°C)
+  enthalpyKjKg?: number; // Moist air specific enthalpy (kJ/kg dry air)
+  humidityRatioGKg?: number; // Mixing ratio W (g H2O / kg dry air)
+  solarAzimuthDeg?: number; // Astronomical solar azimuth (deg clockwise from N)
+  airMass?: number; // Kasten-Young optical air mass
+  isLiveWeather?: boolean; // True when synced to live Open-Meteo WMO station
+  stationName?: string; // Active real-world geographic station label
 }
 
 export interface SoilHydraulicProfile {
@@ -128,6 +142,11 @@ export interface SimulationState {
   showSensors: boolean;
   showRoots: boolean;
   modelId: FarmModelId;
+  stationId?: string; // Active geographic weather station ID
+  latitude?: number; // Farm site latitude (deg N)
+  longitude?: number; // Farm site longitude (deg E)
+  elevationM?: number; // Site altitude above sea level (m)
+  useLiveWeather?: boolean; // Sync ambient weather to live Open-Meteo WMO telemetry
 }
 
 export interface HistoryPoint {
@@ -191,11 +210,18 @@ export interface PhysicsSnapshot {
   solarKw: number;
   powerDrawKw: number;
   cisternLevelPct: number;
+  transferPumpActive?: boolean; // Automatic pond-to-cistern submersible refill motor (float-switch controlled)
+  boosterInterlockTripped?: boolean; // Low-water dry-run cutout protecting booster pump
   rootOxygenPct: number; // Root-zone O2 pore saturation (25-100%)
   rootPh: number; // Active root-zone pH
   photosynthesisUmol: number; // Canopy net CO2 assimilation (umol m-2 s-1)
   calciumStatus: 'Optimal' | 'Low Ca Flow' | 'High Salt';
   healthState: HealthState;
+  et0MmHr?: number; // FAO-56 Penman-Monteith reference ET0 (mm/hr)
+  netRadWm2?: number; // Canopy net radiation Rn (W/m²)
+  feddesKs?: number; // Feddes (1978) root-water uptake stress coefficient (0..1)
+  darcyFluxTopLoamMmHr?: number; // 1D Richards flux topsoil -> loam (mm/hr)
+  darcyFluxLoamSubMmHr?: number; // 1D Richards flux loam -> subsoil (mm/hr)
   history: HistoryPoint[];
   climateHistory: ClimateHistoryPoint[];
 }

@@ -3,6 +3,7 @@ import { AdvancedAgronomyMetrics, FaultMode } from './advancedAgronomy';
 import { getHarvestReadinessPct, WarehouseState } from './postHarvestPhysics';
 
 export type CaretakerMode = 'auto' | 'manual';
+export type PolyhouseDoorMode = 'auto' | 'open' | 'closed';
 
 export type CaretakerTaskId =
   | 'idle'
@@ -37,7 +38,7 @@ export const CARETAKER_TASKS: CaretakerTaskDef[] = [
     shortLabel: 'Footbath',
     area: 'inside',
     x: 0.0,
-    z: 1.98,
+    z: 3.45,
     faceAngle: 0,
     durationSec: 3.4,
     tool: 'sprayer',
@@ -48,9 +49,9 @@ export const CARETAKER_TASKS: CaretakerTaskDef[] = [
     label: 'Flush Drip Lines & Check Valves',
     shortLabel: 'Drip Lines',
     area: 'outside',
-    x: -3.72,
-    z: 1.55,
-    faceAngle: -Math.PI / 2,
+    x: -5.72,
+    z: 1.85,
+    faceAngle: Math.PI / 2,
     durationSec: 4.5,
     tool: 'wrench',
     effectSummary: 'Cleared drip biofilm, restored EU% & valve pressure',
@@ -60,8 +61,8 @@ export const CARETAKER_TASKS: CaretakerTaskDef[] = [
     label: 'Check Lysimeter & EC/pH Probes',
     shortLabel: 'EC/pH & Drain',
     area: 'inside',
-    x: -0.62,
-    z: 1.55,
+    x: -0.48,
+    z: 2.35,
     faceAngle: -Math.PI / 2,
     durationSec: 4.2,
     tool: 'tablet',
@@ -72,8 +73,8 @@ export const CARETAKER_TASKS: CaretakerTaskDef[] = [
     label: 'Prune Suckers & Trellis Twines',
     shortLabel: 'Prune & Tie',
     area: 'inside',
-    x: 0.48,
-    z: -0.35,
+    x: 0.52,
+    z: -0.45,
     faceAngle: Math.PI / 2,
     durationSec: 4.8,
     tool: 'shears',
@@ -84,8 +85,8 @@ export const CARETAKER_TASKS: CaretakerTaskDef[] = [
     label: 'Scout Sticky Cards & Tuta Trap',
     shortLabel: 'IPM Traps',
     area: 'inside',
-    x: -0.18,
-    z: -0.78,
+    x: -0.22,
+    z: -1.35,
     faceAngle: 0.25,
     durationSec: 4.0,
     tool: 'tablet',
@@ -96,8 +97,8 @@ export const CARETAKER_TASKS: CaretakerTaskDef[] = [
     label: 'Inspect Bumblebee Hive & PAR Bar',
     shortLabel: 'Bee Hive',
     area: 'inside',
-    x: 0.08,
-    z: 1.16,
+    x: 0.12,
+    z: 1.65,
     faceAngle: 0.95,
     durationSec: 3.6,
     tool: 'tablet',
@@ -109,7 +110,7 @@ export const CARETAKER_TASKS: CaretakerTaskDef[] = [
     shortLabel: 'Pad & Fans',
     area: 'inside',
     x: 0.0,
-    z: -1.85,
+    z: -3.25,
     faceAngle: Math.PI,
     durationSec: 4.4,
     tool: 'sprayer',
@@ -120,8 +121,8 @@ export const CARETAKER_TASKS: CaretakerTaskDef[] = [
     label: 'Harvest Tomatoes → Cold Storage',
     shortLabel: 'Harvest',
     area: 'inside',
-    x: -0.45,
-    z: 0.25,
+    x: -0.48,
+    z: 0.45,
     faceAngle: -Math.PI / 2,
     durationSec: 5.0,
     tool: 'crate',
@@ -132,9 +133,9 @@ export const CARETAKER_TASKS: CaretakerTaskDef[] = [
     label: 'Check Weather Station & Pond',
     shortLabel: 'Weather/Pond',
     area: 'outside',
-    x: 3.45,
-    z: 2.95,
-    faceAngle: 1.0,
+    x: 5.45,
+    z: 4.82,
+    faceAngle: 0.85,
     durationSec: 4.0,
     tool: 'tablet',
     effectSummary: 'Logged solar, rain gauge, evap pan & pond level',
@@ -144,9 +145,9 @@ export const CARETAKER_TASKS: CaretakerTaskDef[] = [
     label: 'Inspect & Refill Rain Cistern',
     shortLabel: 'Cistern',
     area: 'outside',
-    x: -4.25,
-    z: -0.15,
-    faceAngle: Math.PI / 2,
+    x: 5.75,
+    z: 1.95,
+    faceAngle: Math.PI - 0.35,
     durationSec: 4.2,
     tool: 'wrench',
     effectSummary: 'Inspected cistern level & topped up clean water reserve',
@@ -166,6 +167,7 @@ export interface CaretakerLogEntry {
 
 export interface CaretakerState {
   mode: CaretakerMode;
+  doorMode: PolyhouseDoorMode;
   activeTaskId: CaretakerTaskId;
   phase: 'idle' | 'walking' | 'working';
   taskProgress: number; // 0..1 while working
@@ -179,6 +181,7 @@ export interface CaretakerState {
 export function createInitialCaretakerState(): CaretakerState {
   return {
     mode: 'auto',
+    doorMode: 'auto',
     activeTaskId: 'prune',
     phase: 'walking',
     taskProgress: 0,

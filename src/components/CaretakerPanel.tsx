@@ -5,11 +5,13 @@ import {
   CaretakerMode,
   CaretakerState,
   CaretakerTaskId,
+  PolyhouseDoorMode,
 } from '../simulation/caretakerSystem';
 
 interface CaretakerPanelProps {
   caretaker: CaretakerState;
   onModeChange: (mode: CaretakerMode) => void;
+  onDoorModeChange: (doorMode: PolyhouseDoorMode) => void;
   onDispatchTask: (taskId: Exclude<CaretakerTaskId, 'idle'>) => void;
   onStopTask: () => void;
   onToggleFollow: () => void;
@@ -18,6 +20,7 @@ interface CaretakerPanelProps {
 export function CaretakerPanel({
   caretaker,
   onModeChange,
+  onDoorModeChange,
   onDispatchTask,
   onStopTask,
   onToggleFollow,
@@ -37,12 +40,12 @@ export function CaretakerPanel({
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="flex items-center justify-between text-left cursor-pointer"
+        className="flex items-center justify-between text-left cursor-pointer group"
       >
-        <span className="font-label text-label-md text-light-on-surface">
+        <span className="font-label text-label-md text-light-on-surface group-hover:text-light-primary transition-colors">
           Caretaker · Ramesh ({caretaker.completedCount} done)
         </span>
-        <span className="material-symbols-outlined text-body-md text-light-on-surface-variant">
+        <span className="material-symbols-outlined text-body-md text-light-on-surface-variant group-hover:text-light-on-surface transition-colors">
           {expanded ? 'expand_less' : 'expand_more'}
         </span>
       </button>
@@ -50,15 +53,13 @@ export function CaretakerPanel({
       {expanded && (
         <div className="flex flex-col gap-2.5">
           {/* Auto vs Manual + Follow Camera */}
-          <div className="grid grid-cols-3 gap-1">
+          <div className="ui-segment grid grid-cols-3 gap-1">
             <button
               type="button"
               aria-pressed={caretaker.mode === 'auto'}
               onClick={() => onModeChange('auto')}
-              className={`px-2 py-1 rounded-sm font-label text-label-sm border transition-colors cursor-pointer ${
-                caretaker.mode === 'auto'
-                  ? 'bg-light-primary text-light-on-primary border-light-primary'
-                  : 'bg-light-surface-container-low text-light-on-surface-variant border-light-outline-variant hover:text-light-on-surface'
+              className={`ui-btn px-2 py-1 text-label-sm ${
+                caretaker.mode === 'auto' ? 'ui-btn-primary' : 'ui-btn-ghost'
               }`}
             >
               Auto Work
@@ -67,10 +68,8 @@ export function CaretakerPanel({
               type="button"
               aria-pressed={caretaker.mode === 'manual'}
               onClick={() => onModeChange('manual')}
-              className={`px-2 py-1 rounded-sm font-label text-label-sm border transition-colors cursor-pointer ${
-                caretaker.mode === 'manual'
-                  ? 'bg-sky-500 text-slate-950 border-sky-400'
-                  : 'bg-light-surface-container-low text-light-on-surface-variant border-light-outline-variant hover:text-light-on-surface'
+              className={`ui-btn px-2 py-1 text-label-sm ${
+                caretaker.mode === 'manual' ? 'ui-btn-sky' : 'ui-btn-ghost'
               }`}
             >
               Manual
@@ -79,18 +78,51 @@ export function CaretakerPanel({
               type="button"
               aria-pressed={caretaker.followCamera}
               onClick={onToggleFollow}
-              className={`px-2 py-1 rounded-sm font-label text-label-sm border transition-colors cursor-pointer whitespace-nowrap ${
-                caretaker.followCamera
-                  ? 'bg-light-secondary text-slate-950 border-light-secondary'
-                  : 'bg-light-surface-container-low text-light-on-surface-variant border-light-outline-variant hover:text-light-on-surface'
+              className={`ui-btn px-2 py-1 text-label-sm ${
+                caretaker.followCamera ? 'ui-btn-amber' : 'ui-btn-ghost'
               }`}
             >
               {caretaker.followCamera ? 'Following' : 'Follow'}
             </button>
           </div>
 
+          {/* Polyhouse Front Biosecurity & Rear Service Door Controls */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-label text-[11px] text-light-on-surface-variant shrink-0">
+              Doors
+            </span>
+            <div className="ui-segment grid grid-cols-3 gap-1 flex-1">
+              {(
+                [
+                  { id: 'auto', label: 'Auto' },
+                  { id: 'open', label: 'Open' },
+                  { id: 'closed', label: 'Lock' },
+                ] as const
+              ).map((opt) => {
+                const active = caretaker.doorMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onDoorModeChange(opt.id)}
+                    className={`ui-btn px-1.5 py-0.5 text-[11px] ${
+                      active
+                        ? opt.id === 'closed'
+                          ? 'ui-btn-subtle-amber'
+                          : 'ui-btn-subtle'
+                        : 'ui-btn-ghost'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Live Status Readout & Progress */}
-          <div className="p-2 rounded-sm bg-light-surface-container-low border border-light-outline-variant flex flex-col gap-1">
+          <div className="p-2.5 rounded-md bg-[#141c17] border border-light-outline-variant/80 flex flex-col gap-1">
             <div className="flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
               <span className="text-light-on-surface truncate">
                 {activeDef
@@ -103,7 +135,7 @@ export function CaretakerPanel({
                 <button
                   type="button"
                   onClick={onStopTask}
-                  className="text-light-on-surface-variant hover:text-accent cursor-pointer shrink-0"
+                  className="ui-btn ui-btn-surface px-1.5 py-0.5 text-[10px] hover:text-accent"
                 >
                   Stop
                 </button>
@@ -125,7 +157,7 @@ export function CaretakerPanel({
           </div>
 
           {/* 10 Real Polyhouse & Exterior Dispatch Tasks */}
-          <div className="grid grid-cols-2 gap-1">
+          <div className="grid grid-cols-2 gap-1.5">
             {CARETAKER_TASKS.map((t) => {
               const active = caretaker.activeTaskId === t.id;
               return (
@@ -135,13 +167,11 @@ export function CaretakerPanel({
                   title={t.label}
                   aria-pressed={active}
                   onClick={() => onDispatchTask(t.id)}
-                  className={`px-2 py-1 rounded-sm font-label text-[11px] border text-left truncate transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-light-primary/20 text-light-primary border-light-primary'
-                      : 'bg-light-surface-container-low text-light-on-surface-variant border-light-outline-variant hover:text-light-on-surface'
+                  className={`ui-btn px-2 py-1 text-[11px] justify-start truncate ${
+                    active ? 'ui-btn-subtle' : 'ui-btn-surface text-light-on-surface-variant hover:text-light-on-surface'
                   }`}
                 >
-                  {t.shortLabel}
+                  <span className="truncate">{t.shortLabel}</span>
                 </button>
               );
             })}

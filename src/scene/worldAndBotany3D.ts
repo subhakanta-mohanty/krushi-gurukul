@@ -4,15 +4,20 @@ export interface SoilHeatmapUniforms {
   uWet: { value: number };
   uSpread: { value: number };
   uModeHeatmap: { value: number };
+  uOverlayMode: { value: number }; // 0=natural/moisture, 1=moisture heatmap, 2=salinity/nitrate, 3=thermal gradient
   uWaterTable: { value: number };
+  uCapillaryFringe: { value: number };
   uSalinity: { value: number };
+  uClayCrack: { value: number };
+  uTempTop: { value: number };
+  uTempBot: { value: number };
   uTime: { value: number };
 }
 
 /**
- * Extends a soil horizon MeshStandardMaterial with a physical spatial moisture wetting-bulb
- * shader, wavy pedological horizon transition shading, high-EC salt efflorescence, and
- * scientific moisture heatmap isolines across the exposed 3D cutaway faces.
+ * Extends a soil horizon MeshStandardMaterial with physical spatial moisture wetting bulbs,
+ * procedural dry clay Voronoi desiccation cracking, live wetness specularity, upward-wicking
+ * capillary fringe darkening, salt efflorescence, and switchable Moisture / Salinity / Thermal modes.
  */
 export function attachSoilHeatmapShader(
   mat: THREE.MeshStandardMaterial,
@@ -22,12 +27,17 @@ export function attachSoilHeatmapShader(
     uWet: { value: 0.45 },
     uSpread: { value: 1.0 },
     uModeHeatmap: { value: 0.0 },
+    uOverlayMode: { value: 0.0 },
     uWaterTable: { value: 0.0 },
+    uCapillaryFringe: { value: 0.0 },
     uSalinity: { value: 0.0 },
+    uClayCrack: { value: 0.0 },
+    uTempTop: { value: 24.0 },
+    uTempBot: { value: 21.0 },
     uTime: { value: 0.0 },
   };
 
-  mat.customProgramCacheKey = () => `soil-heatmap-pbr-${horizonKey}-v2`;
+  mat.customProgramCacheKey = () => `soil-heatmap-pbr-${horizonKey}-v4`;
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
 
@@ -46,87 +56,247 @@ export function attachSoilHeatmapShader(
        uniform float uWet;
        uniform float uSpread;
        uniform float uModeHeatmap;
+       uniform float uOverlayMode;
        uniform float uWaterTable;
+       uniform float uCapillaryFringe;
        uniform float uSalinity;
+       uniform float uClayCrack;
+       uniform float uTempTop;
+       uniform float uTempBot;
        uniform float uTime;
-      ` +
-      shader.fragmentShader.replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-         // Organic wavy pedological boundary perturbation across cutaway face
-         float wave = sin(vSoilWorldPos.x * 2.8 + vSoilWorldPos.z * 2.1) * 0.08 +
-                      cos(vSoilWorldPos.x * 5.7 - vSoilWorldPos.z * 4.3) * 0.04;
-         float ny = clamp(vSoilNormY + wave, 0.0, 1.0);
 
-         // Lateral distance to nearest drip row (x = +/-1.05, +/-2.25) & emitter (z spacing 0.74)
-         float absX = abs(vSoilWorldPos.x);
-         float distX = min(abs(absX - 1.05), abs(absX - 2.25));
-         float zWrapped = abs(mod(vSoilWorldPos.z + 2.22, 0.74) - 0.37);
-         float spreadNorm = max(0.55, uSpread);
-         float radial = length(vec2(distX / spreadNorm, zWrapped / (0.85 + 0.25 * spreadNorm)));
-         float bulb = exp(-radial * radial * 4.4);
+       float soilGrainHash(vec3 p) {
+         p = fract(p * 0.3183099 + 0.1);
+         p *= 17.0;
+         return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+       }
 
-         float horizonBias = ${
-           horizonKey === 'topsoil'
-             ? 'mix(0.76, 1.18, ny)'
-             : horizonKey === 'loam'
-               ? 'mix(0.84, 1.14, bulb)'
-               : 'mix(0.72, 1.16, 1.0 - ny)'
-         };
-         float localWet = clamp(uWet * (0.58 + 0.62 * bulb) * horizonBias, 0.0, 1.0);
-
-         ${
-           horizonKey === 'subsoil'
-             ? `float wtBand = smoothstep(uWaterTable + 0.14, max(0.0, uWaterTable - 0.04), ny) * step(0.05, uWaterTable);
-                localWet = max(localWet, wtBand * 0.96);`
-             : ''
-         }
-
-         if (uModeHeatmap < 0.5) {
-           // Physical wet soil albedo darkening + natural horizon boundary humus gradient
-           float wetDarken = mix(1.06, 0.52, localWet);
-           float horizonBlend = smoothstep(0.0, 0.18, ny) * smoothstep(1.0, 0.82, ny);
-           diffuseColor.rgb *= wetDarken * mix(0.88, 1.03, horizonBlend);
-
-           // High-EC mineral salt crusting on dry upper rim
-           ${
-             horizonKey === 'topsoil'
-               ? `float saltPattern = fract(sin(dot(floor(vSoilWorldPos.xz * 48.0), vec2(12.9898, 78.233))) * 43758.5453);
-                  float saltMask = step(0.72, saltPattern) * uSalinity * (1.0 - bulb) * smoothstep(0.65, 0.98, ny);
-                  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.84, 0.82, 0.76), saltMask * 0.58);`
-               : ''
+       // Lightweight 2D Voronoi edge distance for polygonal dry-clay desiccation cracks
+       float clayCrackEdge(vec2 p) {
+         vec2 i = floor(p);
+         vec2 f = fract(p);
+         float f1 = 8.0;
+         float f2 = 8.0;
+         for (int y = -1; y <= 1; y++) {
+           for (int x = -1; x <= 1; x++) {
+             vec2 g = vec2(float(x), float(y));
+             vec2 o = vec2(
+               fract(sin(dot(i + g, vec2(127.1, 311.7))) * 43758.5453),
+               fract(sin(dot(i + g, vec2(269.5, 183.3))) * 43758.5453)
+             );
+             vec2 r = g + o - f;
+             float d = dot(r, r);
+             if (d < f1) { f2 = f1; f1 = d; }
+             else if (d < f2) { f2 = d; }
            }
-         } else {
-           // Calibrated engineering finite-element moisture heatmap (amber dry -> teal moist -> cyan saturated)
-           vec3 dryCol = vec3(0.72, 0.36, 0.12);
-           vec3 optCol = vec3(0.07, 0.56, 0.50);
-           vec3 satCol = vec3(0.20, 0.72, 0.92);
-           vec3 heatCol = localWet < 0.52
-             ? mix(dryCol, optCol, localWet / 0.52)
-             : mix(optCol, satCol, (localWet - 0.52) / 0.48);
-
-           float contourPhase = fract(localWet * 5.0 - uTime * 0.14);
-           float isoline = smoothstep(0.06, 0.0, abs(contourPhase - 0.5));
-           heatCol += vec3(0.28, 0.86, 0.82) * isoline * (0.24 + 0.30 * localWet);
-
-           diffuseColor.rgb = mix(diffuseColor.rgb * 0.46, heatCol, 0.70);
          }
-        `,
-      );
+         return sqrt(f2) - sqrt(f1);
+       }
+      ` +
+      shader.fragmentShader
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+           // Organic wavy pedological boundary perturbation across cutaway face
+           float wave = sin(vSoilWorldPos.x * 2.8 + vSoilWorldPos.z * 2.1) * 0.08 +
+                        cos(vSoilWorldPos.x * 5.7 - vSoilWorldPos.z * 4.3) * 0.04;
+           float ny = clamp(vSoilNormY + wave, 0.0, 1.0);
+
+           // Fine 3D granular aggregate & macropore micro-relief variation
+           float grain = soilGrainHash(floor(vSoilWorldPos * 56.0));
+           float clod = soilGrainHash(floor(vSoilWorldPos * 15.0));
+           float poreShade = mix(0.84, 1.14, grain * 0.58 + clod * 0.42);
+
+           // Lateral distance to nearest drip row (6 beds: +/-1.15, +/-2.55, +/-3.95) & emitter (z pitch 0.90m)
+           float absX = abs(vSoilWorldPos.x);
+           float distX = min(min(abs(absX - 1.15), abs(absX - 2.55)), abs(absX - 3.95));
+           float zWrapped = abs(mod(vSoilWorldPos.z + 3.60, 0.90) - 0.45);
+           float spreadNorm = max(0.55, uSpread);
+           float radial = length(vec2(distX / spreadNorm, zWrapped / (0.85 + 0.25 * spreadNorm)));
+           float bulbPulse = 1.0 + 0.05 * sin(uTime * 1.8 - radial * 9.0) * step(0.18, uWet);
+           float bulb = exp(-radial * radial * 4.2) * bulbPulse;
+
+           float horizonBias = ${
+             horizonKey === 'topsoil'
+               ? 'mix(0.76, 1.22, ny)'
+               : horizonKey === 'loam'
+                 ? 'mix(0.82, 1.18, bulb)'
+                 : 'mix(0.72, 1.16, 1.0 - ny)'
+           };
+           float localWet = clamp(uWet * (0.55 + 0.68 * bulb) * horizonBias, 0.0, 1.0);
+
+           // Perched water table & upward-wicking capillary fringe darkening
+           ${
+             horizonKey === 'subsoil'
+               ? `float wtBand = smoothstep(uWaterTable + 0.14, max(0.0, uWaterTable - 0.04), ny) * step(0.05, uWaterTable);
+                  float capBand = smoothstep(uWaterTable + 0.36, uWaterTable + 0.04, ny) * step(0.05, uWaterTable) * 0.58;
+                  localWet = max(localWet, max(wtBand * 0.98, capBand));`
+               : horizonKey === 'loam'
+                 ? `float capLoam = smoothstep(0.32, 0.0, ny) * uCapillaryFringe * 0.65;
+                    localWet = max(localWet, capLoam);`
+                 : ''
+           }
+
+           // Procedural polygonal desiccation cracks on dry clay-loam
+           if (uClayCrack > 0.02) {
+             vec2 crackUv = vec2(vSoilWorldPos.x * 5.8 + vSoilWorldPos.z * 2.4, vSoilWorldPos.y * 8.5 + vSoilWorldPos.z * 5.2);
+             float cEdge = clayCrackEdge(crackUv);
+             float crackLine = (1.0 - smoothstep(0.015, 0.075, cEdge)) * uClayCrack * (1.0 - localWet * 0.75);
+             diffuseColor.rgb *= (1.0 - crackLine * 0.72);
+           }
+
+           if (uOverlayMode > 2.5) {
+             // Mode 3: Subsurface 1D Thermal Wave Diffusion Gradient (cool deep indigo -> emerald -> warm amber-red)
+             float localT = mix(uTempBot, uTempTop, ny);
+             float tNorm = clamp((localT - 12.0) / 24.0, 0.0, 1.0);
+             vec3 coldCol = vec3(0.10, 0.42, 0.86);
+             vec3 midCol = vec3(0.14, 0.74, 0.58);
+             vec3 hotCol = vec3(0.92, 0.34, 0.14);
+             vec3 thCol = tNorm < 0.5
+               ? mix(coldCol, midCol, tNorm * 2.0)
+               : mix(midCol, hotCol, (tNorm - 0.5) * 2.0);
+             float isoT = smoothstep(0.05, 0.0, abs(fract(localT * 0.5) - 0.5));
+             thCol += vec3(0.95, 0.96, 0.88) * isoT * 0.22;
+             diffuseColor.rgb = mix(diffuseColor.rgb * 0.42, thCol, 0.74);
+           } else if (uOverlayMode > 1.5) {
+             // Mode 2: Subsurface Salinity / Nitrate Leaching Plume Visualization
+             float saltPlume = clamp((0.35 + uSalinity * 1.4) * (0.4 + 0.8 * bulb) * ${
+               horizonKey === 'topsoil' ? '1.15' : horizonKey === 'loam' ? '0.92' : '0.68'
+             }, 0.0, 1.0);
+             vec3 cleanCol = vec3(0.08, 0.48, 0.62);
+             vec3 modCol = vec3(0.92, 0.68, 0.18);
+             vec3 highCol = vec3(0.90, 0.24, 0.14);
+             vec3 salCol = saltPlume < 0.5
+               ? mix(cleanCol, modCol, saltPlume * 2.0)
+               : mix(modCol, highCol, (saltPlume - 0.5) * 2.0);
+             float band = smoothstep(0.06, 0.0, abs(fract(saltPlume * 4.5 + uTime * 0.12) - 0.5));
+             salCol += vec3(1.0, 0.88, 0.65) * band * 0.24;
+             diffuseColor.rgb = mix(diffuseColor.rgb * 0.44, salCol, 0.72);
+           } else if (uModeHeatmap < 0.5 && uOverlayMode < 0.5) {
+             // Physical wet soil albedo darkening + capillary wetting-bulb front + pore depth
+             float wetDarken = mix(1.08, 0.40, localWet);
+             float horizonBlend = smoothstep(0.0, 0.18, ny) * smoothstep(1.0, 0.82, ny);
+             diffuseColor.rgb *= wetDarken * poreShade * mix(0.85, 1.05, horizonBlend);
+
+             // Subtle moist capillary rim along wetting-bulb perimeter
+             float frontEdge = smoothstep(0.28, 0.52, bulb) * (1.0 - smoothstep(0.52, 0.82, bulb));
+             diffuseColor.rgb *= (1.0 - frontEdge * localWet * 0.16);
+
+             // High-EC white mineral salt efflorescence crusting on dry upper rim
+             ${
+               horizonKey === 'topsoil'
+                 ? `float saltNoise = soilGrainHash(floor(vSoilWorldPos * 38.0));
+                    float saltCrystal = smoothstep(0.52, 0.86, saltNoise);
+                    float saltMask = saltCrystal * clamp(uSalinity * 1.45, 0.0, 1.0) * (1.0 - bulb * 0.68) * smoothstep(0.54, 0.97, ny);
+                    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92, 0.90, 0.84), saltMask * 0.78);`
+                 : ''
+             }
+           } else {
+             // Mode 1: Calibrated engineering finite-element moisture heatmap (amber dry -> teal moist -> cyan saturated)
+             vec3 dryCol = vec3(0.72, 0.36, 0.12);
+             vec3 optCol = vec3(0.07, 0.56, 0.50);
+             vec3 satCol = vec3(0.20, 0.72, 0.92);
+             vec3 heatCol = localWet < 0.52
+               ? mix(dryCol, optCol, localWet / 0.52)
+               : mix(optCol, satCol, (localWet - 0.52) / 0.48);
+
+             float contourPhase = fract(localWet * 5.0 - uTime * 0.14);
+             float isoline = smoothstep(0.06, 0.0, abs(contourPhase - 0.5));
+             heatCol += vec3(0.28, 0.86, 0.82) * isoline * (0.24 + 0.30 * localWet);
+
+             diffuseColor.rgb = mix(diffuseColor.rgb * 0.46, heatCol, 0.70);
+           }
+          `,
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+           {
+             float absX = abs(vSoilWorldPos.x);
+             float distX = min(min(abs(absX - 1.15), abs(absX - 2.55)), abs(absX - 3.95));
+             float zWrapped = abs(mod(vSoilWorldPos.z + 3.60, 0.90) - 0.45);
+             float spreadNorm = max(0.55, uSpread);
+             float radial = length(vec2(distX / spreadNorm, zWrapped / (0.85 + 0.25 * spreadNorm)));
+             float bulb = exp(-radial * radial * 4.2);
+             float wetGloss = clamp(uWet * (0.45 + 0.65 * bulb), 0.0, 1.0);
+             // Saturated clay/loam pores become noticeably glossier (water film specular sheen)
+             roughnessFactor = mix(roughnessFactor, 0.24, wetGloss * 0.76);
+           }`,
+        );
   };
 
   return uniforms;
+}
+
+/**
+ * Animated GLSL ShaderMaterial for the perched phreatic water table inside B2 Subsoil:
+ * gentle dual-direction ripples, Fresnel grazing shimmer, and glowing meniscus rim.
+ */
+export function createWaterTableShaderMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: 0.45 },
+      uLevel: { value: 0.5 },
+    },
+    vertexShader: `
+      uniform float uTime;
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying float vRipple;
+      void main() {
+        vUv = uv;
+        vec3 p = position;
+        float r1 = sin(p.x * 3.8 + uTime * 2.1) * cos(p.y * 3.2 - uTime * 1.6);
+        float r2 = sin((p.x - p.y) * 5.6 + uTime * 2.8) * 0.5;
+        vRipple = (r1 + r2) * 0.0065;
+        p.z += vRipple;
+        vec4 wp = modelMatrix * vec4(p, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform float uLevel;
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying float vRipple;
+      void main() {
+        vec3 deepCol = vec3(0.03, 0.34, 0.56);
+        vec3 shallowCol = vec3(0.22, 0.76, 0.96);
+        float shimmer = 0.5 + 0.5 * sin(vWorldPos.x * 6.5 + vWorldPos.z * 5.2 + uTime * 2.6);
+        // Meniscus highlight along cutaway glass edges
+        float edgeX = min(vUv.x, 1.0 - vUv.x);
+        float edgeY = min(vUv.y, 1.0 - vUv.y);
+        float meniscus = 1.0 - smoothstep(0.0, 0.055, min(edgeX, edgeY));
+        vec3 col = mix(deepCol, shallowCol, 0.35 + shimmer * 0.32 + vRipple * 28.0);
+        col = mix(col, vec3(0.75, 0.95, 1.0), meniscus * 0.65);
+        float alpha = clamp(uOpacity * (0.78 + meniscus * 0.45 + uLevel * 0.25), 0.12, 0.86);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
 }
 
 export interface FoliageSubsurfaceUniforms {
   uSunDir: { value: THREE.Vector3 };
   uSubsurfaceStrength: { value: number };
   uChlorosis: { value: number };
+  uWilt: { value: number };
+  uTipBurn: { value: number };
+  uDew: { value: number };
+  uTime: { value: number };
 }
 
 /**
  * Extends foliage MeshPhysicalMaterials with realistic backlit chlorophyll subsurface
- * forward-scattering and physiological chlorosis response under hypoxic or Ca-flow stress.
+ * forward-scattering, physiological chlorosis, turgor wilt droop/heat-curl vertex deformation,
+ * high-EC marginal tip burn, and micro-dew specular glisten.
  */
 export function attachFoliageSubsurfaceShader(
   mat: THREE.MeshPhysicalMaterial,
@@ -136,41 +306,140 @@ export function attachFoliageSubsurfaceShader(
     uSunDir: { value: new THREE.Vector3(0.45, 0.8, 0.4) },
     uSubsurfaceStrength: { value: 0.75 },
     uChlorosis: { value: 0.0 },
+    uWilt: { value: 0.0 },
+    uTipBurn: { value: 0.0 },
+    uDew: { value: 0.0 },
+    uTime: { value: 0.0 },
   };
 
-  mat.customProgramCacheKey = () => `foliage-sss-pbr-${variantKey}-v1`;
+  mat.customProgramCacheKey = () => `foliage-sss-vein-dew-pbr-${variantKey}-v3`;
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
 
     shader.vertexShader =
-      `varying vec3 vLeafWorldNormal;\n` +
-      shader.vertexShader.replace(
-        '#include <beginnormal_vertex>',
-        `#include <beginnormal_vertex>
-         vLeafWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`,
-      );
+      `varying vec3 vLeafWorldNormal;
+       varying vec2 vLeafUv;
+       varying vec3 vLeafWorldPos;
+       uniform float uWilt;
+       uniform float uTime;
+      ` +
+      shader.vertexShader
+        .replace(
+          '#include <beginnormal_vertex>',
+          `#include <beginnormal_vertex>
+           vLeafWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
+           vLeafUv = uv;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+           {
+             // Turgor wilt droop + inward heat-curling along leaf margins under water/VPD stress
+             float wiltAmt = clamp(uWilt, 0.0, 1.0);
+             if (wiltAmt > 0.01) {
+               float tipDist = clamp(length(position.xz) * 2.5 + uv.y * 0.52, 0.0, 1.5);
+               transformed.y -= tipDist * tipDist * wiltAmt * ${variantKey === 'crown' ? '0.092' : '0.068'};
+               float edgeCurl = abs(uv.x - 0.5) * 2.0;
+               transformed.y += edgeCurl * edgeCurl * wiltAmt * 0.028;
+               transformed.xz *= (1.0 - edgeCurl * wiltAmt * 0.08);
+             }
+             // Subtle gentle thermal transpiration tremor when healthy
+             float leafBreath = sin(uTime * 1.4 + position.x * 12.0 + position.z * 9.0) * 0.0022 * (1.0 - clamp(uWilt, 0.0, 1.0) * 0.7);
+             transformed.y += leafBreath;
+             vLeafWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+           }`,
+        );
 
     shader.fragmentShader =
       `varying vec3 vLeafWorldNormal;
+       varying vec2 vLeafUv;
+       varying vec3 vLeafWorldPos;
        uniform vec3 uSunDir;
        uniform float uSubsurfaceStrength;
        uniform float uChlorosis;
+       uniform float uTipBurn;
+       uniform float uDew;
+
+       float leafHash(vec2 p) {
+         return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+       }
       ` +
       shader.fragmentShader
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-           float chlorosisAmt = clamp(uChlorosis * ${variantKey === 'lower' ? '1.15' : variantKey === 'crown' ? '0.78' : '0.95'}, 0.0, 0.68);
-           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.60, 0.58, 0.24), chlorosisAmt);`,
+           {
+             // Procedural botanical venation: central midrib + pinnate lateral veins for crisp macro close-ups
+             float cx = abs(vLeafUv.x - 0.5);
+             float midrib = exp(-pow(cx * 36.0, 2.0)) * smoothstep(0.98, 0.08, vLeafUv.y);
+             float veinWave = sin((vLeafUv.y - cx * 0.85) * 44.0);
+             float lateralVeins = smoothstep(0.74, 0.98, veinWave) * smoothstep(0.03, 0.14, cx) * smoothstep(0.50, 0.36, cx);
+             float veinMask = clamp(midrib * 0.85 + lateralVeins * 0.42, 0.0, 1.0);
+             // Pale chlorophyll-rich vein ridges + slight micro-crevice shading between veins
+             diffuseColor.rgb = mix(diffuseColor.rgb * 0.95, diffuseColor.rgb * vec3(1.16, 1.24, 0.92), veinMask * 0.58);
+
+             // Interveinal yellowing chlorosis (stronger between central midrib and margin)
+             float intervein = smoothstep(0.08, 0.42, cx);
+             float chlorosisAmt = clamp(uChlorosis * ${variantKey === 'lower' ? '1.18' : variantKey === 'crown' ? '0.78' : '0.96'} * (0.65 + 0.55 * intervein), 0.0, 0.72);
+             diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.66, 0.62, 0.22), chlorosisAmt);
+
+             // High-EC osmotic marginal tip burn (necrotic amber-brown leaf rim & apex)
+             float burnAmt = clamp(uTipBurn, 0.0, 1.0);
+             if (burnAmt > 0.01) {
+               float rimMask = smoothstep(0.32, 0.50, cx) + smoothstep(0.74, 0.98, vLeafUv.y);
+               float burnNoise = 0.75 + 0.25 * sin(vLeafUv.x * 38.0 + vLeafUv.y * 29.0);
+               float tipMask = clamp(rimMask * burnNoise * burnAmt * ${variantKey === 'lower' ? '1.15' : '0.92'}, 0.0, 0.88);
+               diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.34, 0.19, 0.08), tipMask);
+             }
+           }`,
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+           {
+             // Subtle roughness modulation along waxy leaf veins vs matte interveinal lamina
+             float cxR = abs(vLeafUv.x - 0.5);
+             float ribGloss = exp(-pow(cxR * 34.0, 2.0)) * 0.12;
+             roughnessFactor = clamp(roughnessFactor - ribGloss, 0.14, 0.86);
+
+             // Micro-dew film & spherical beads lower roughness dramatically for humid-morning / fogger glisten
+             float dewAmt = clamp(uDew, 0.0, 1.0);
+             if (dewAmt > 0.02) {
+               vec2 dewGrid = vLeafUv * 18.0;
+               vec2 dCell = floor(dewGrid);
+               vec2 dFrac = fract(dewGrid) - 0.5;
+               float dh = leafHash(dCell);
+               vec2 dOff = (vec2(dh, fract(dh * 19.7)) - 0.5) * 0.45;
+               float beadMask = (1.0 - smoothstep(0.14, 0.29, length(dFrac - dOff))) * step(0.45, dh);
+               roughnessFactor = mix(roughnessFactor, 0.06, clamp(dewAmt * (0.45 + beadMask * 0.55), 0.0, 0.92));
+             }
+           }`,
         )
         .replace(
           '#include <opaque_fragment>',
           `{
-             float sunAlign = dot(normalize(vLeafWorldNormal), normalize(uSunDir));
+             vec3 nW = normalize(vLeafWorldNormal);
+             vec3 sDir = normalize(uSunDir);
+             float sunAlign = dot(nW, sDir);
              float backScatter = pow(clamp(-sunAlign * 0.65 + 0.35, 0.0, 1.0), 1.65);
              float rimWrap = pow(clamp(1.0 - abs(sunAlign), 0.0, 1.0), 1.8) * 0.35;
              vec3 sssGlow = diffuseColor.rgb * vec3(0.56, 0.88, 0.28) * (backScatter + rimWrap) * uSubsurfaceStrength;
              reflectedLight.directDiffuse += sssGlow;
+
+             // Sparkling spherical morning dew micro-beads & grazing specular glisten on wet foliage
+             if (uDew > 0.03) {
+               vec3 viewW = normalize(cameraPosition - vLeafWorldPos);
+               vec3 halfV = normalize(sDir + viewW);
+               float fres = pow(1.0 - clamp(abs(dot(nW, viewW)), 0.0, 1.0), 2.8);
+               vec2 dewGrid = vLeafUv * 18.0;
+               vec2 dCell = floor(dewGrid);
+               vec2 dFrac = fract(dewGrid) - 0.5;
+               float dh = leafHash(dCell);
+               vec2 dOff = (vec2(dh, fract(dh * 19.7)) - 0.5) * 0.45;
+               float beadDot = (1.0 - smoothstep(0.08, 0.24, length(dFrac - dOff))) * step(0.45, dh);
+               float sunGlint = pow(max(dot(nW, halfV), 0.0), 24.0);
+               reflectedLight.directSpecular += vec3(0.84, 0.96, 1.0) * (fres * 0.24 + beadDot * (0.32 + sunGlint * 0.95)) * clamp(uDew, 0.0, 1.0);
+             }
            }
            #include <opaque_fragment>`,
         );
@@ -182,6 +451,7 @@ export function attachFoliageSubsurfaceShader(
 export interface BedWetUniforms {
   uWet: { value: number };
   uIrrig: { value: number };
+  uSalinity: { value: number };
   uTime: { value: number };
 }
 
@@ -192,16 +462,18 @@ export interface WindUniforms {
 
 /**
  * Extends the raised-bed cocopeat MeshStandardMaterial with real-time localized dark/glistening
- * wetting rings around every drip emitter (x = +/-1.05, +/-2.25; z pitch = 0.74m).
+ * wetting rings around every drip emitter (x = +/-1.05, +/-2.25; z pitch = 0.74m) plus high-EC
+ * white mineral salt efflorescence along the drying evaporation halo.
  */
 export function attachBedWetRingShader(mat: THREE.MeshStandardMaterial): BedWetUniforms {
   const uniforms: BedWetUniforms = {
     uWet: { value: 0.45 },
     uIrrig: { value: 0.0 },
+    uSalinity: { value: 0.0 },
     uTime: { value: 0.0 },
   };
 
-  mat.customProgramCacheKey = () => 'raised-bed-wet-rings-v1';
+  mat.customProgramCacheKey = () => 'raised-bed-wet-rings-v2';
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
 
@@ -217,6 +489,7 @@ export function attachBedWetRingShader(mat: THREE.MeshStandardMaterial): BedWetU
       `varying vec3 vBedWorldPos;
        uniform float uWet;
        uniform float uIrrig;
+       uniform float uSalinity;
        uniform float uTime;
       ` +
       shader.fragmentShader
@@ -225,18 +498,25 @@ export function attachBedWetRingShader(mat: THREE.MeshStandardMaterial): BedWetU
           `#include <color_fragment>
            {
              float absX = abs(vBedWorldPos.x);
-             float dx = min(abs(absX - 1.05), abs(absX - 2.25));
-             float dz = abs(mod(vBedWorldPos.z + 2.22, 0.74) - 0.37);
+             float dx = min(min(abs(absX - 1.15), abs(absX - 2.55)), abs(absX - 3.95));
+             float dz = abs(mod(vBedWorldPos.z + 3.60, 0.90) - 0.45);
              float wobble = sin(vBedWorldPos.x * 24.0 + vBedWorldPos.z * 19.0) * 0.014;
              float rad = length(vec2(dx, dz)) + wobble;
              float wetRadius = mix(0.08, 0.25, clamp(uWet, 0.0, 1.0)) + uIrrig * 0.04;
              float wetRing = 1.0 - smoothstep(wetRadius * 0.32, wetRadius, rad);
              float edgeBand = smoothstep(wetRadius * 0.68, wetRadius * 0.88, rad) *
-                              (1.0 - smoothstep(wetRadius * 0.88, wetRadius * 1.1, rad));
+                              (1.0 - smoothstep(wetRadius * 0.88, wetRadius * 1.15, rad));
              float topSurface = step(0.04, vBedWorldPos.y);
-             float darkFactor = mix(1.04, 0.40, wetRing * topSurface * (0.42 + 0.58 * uWet));
+             float darkFactor = mix(1.04, 0.38, wetRing * topSurface * (0.42 + 0.58 * uWet));
              diffuseColor.rgb *= darkFactor;
              diffuseColor.rgb *= (1.0 - edgeBand * topSurface * 0.14 * uWet);
+
+             // Evaporative white salt crusting around wetting perimeter when EC is high
+             if (uSalinity > 0.02) {
+               float crystal = fract(sin(dot(floor(vBedWorldPos.xz * 64.0), vec2(12.9898, 78.233))) * 43758.5453);
+               float saltHalo = edgeBand * topSurface * step(0.45, crystal) * clamp(uSalinity * 1.4, 0.0, 1.0);
+               diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.91, 0.89, 0.83), saltHalo * 0.68);
+             }
            }`,
         )
         .replace(
@@ -244,15 +524,15 @@ export function attachBedWetRingShader(mat: THREE.MeshStandardMaterial): BedWetU
           `#include <roughnessmap_fragment>
            {
              float absX = abs(vBedWorldPos.x);
-             float dx = min(abs(absX - 1.05), abs(absX - 2.25));
-             float dz = abs(mod(vBedWorldPos.z + 2.22, 0.74) - 0.37);
+             float dx = min(min(abs(absX - 1.15), abs(absX - 2.55)), abs(absX - 3.95));
+             float dz = abs(mod(vBedWorldPos.z + 3.60, 0.90) - 0.45);
              float wobble = sin(vBedWorldPos.x * 24.0 + vBedWorldPos.z * 19.0) * 0.014;
              float rad = length(vec2(dx, dz)) + wobble;
              float wetRadius = mix(0.08, 0.25, clamp(uWet, 0.0, 1.0)) + uIrrig * 0.04;
              float wetRing = 1.0 - smoothstep(wetRadius * 0.32, wetRadius, rad);
              float pulse = 1.0 + 0.08 * sin(uTime * 2.5 - rad * 18.0) * uIrrig;
              float wetGloss = clamp(wetRing * step(0.04, vBedWorldPos.y) * (0.32 * uWet + 0.52 * uIrrig) * pulse, 0.0, 0.88);
-             roughnessFactor = mix(roughnessFactor, 0.16, wetGloss);
+             roughnessFactor = mix(roughnessFactor, 0.14, wetGloss);
            }`,
         );
   };
@@ -273,11 +553,11 @@ export function createPillowRoofSlopeGeometry(
 ): THREE.BufferGeometry {
   const curve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(sideSign * pw, ph, 0),
-    new THREE.Vector3(sideSign * pw * 0.64, ph + 0.56, 0),
-    new THREE.Vector3(sideSign * 0.28, ridge - 0.08, 0),
+    new THREE.Vector3(sideSign * pw * 0.64, ph + (ridge - ph) * 0.56, 0),
+    new THREE.Vector3(sideSign * 0.32, ridge - 0.08, 0),
   ]);
-  const crossPts = curve.getPoints(14);
-  const zSegs = 24;
+  const crossPts = curve.getPoints(16);
+  const zSegs = 30;
   const cols = crossPts.length;
   const positions: number[] = [];
   const uvs: number[] = [];
@@ -286,8 +566,8 @@ export function createPillowRoofSlopeGeometry(
   for (let zi = 0; zi <= zSegs; zi++) {
     const v = zi / zSegs;
     const z = -pd + v * pd * 2;
-    // 3 roof bays span [-1, -0.33], [-0.33, 0.33], [0.33, 1] in normalized Z
-    const normBay = ((v * 3) % 1 + 1) % 1;
+    // 5 roof bays between 6 structural arch trusses along Z
+    const normBay = ((v * 5) % 1 + 1) % 1;
     const zPillow = Math.sin(normBay * Math.PI);
 
     for (let xi = 0; xi < cols; xi++) {
@@ -1042,17 +1322,33 @@ export function createMultiBladeGrassGeometry(
   return geo;
 }
 
+export interface TreePhotosynthesisUniforms {
+  uPhotoActivity: { value: number };
+  uRespirationGlow: { value: number };
+  uShowPhotoOverlay: { value: number };
+  uNpqHeat: { value: number };
+  uSunDir: { value: THREE.Vector3 };
+}
+
 /**
  * Generates realistic multi-branched irregular shelterbelt windbreak trees
- * with textured fibrous bark trunks/limbs and layered alpha-cutout leaf-spray canopies.
+ * with textured fibrous bark trunks/limbs and layered alpha-cutout leaf-spray canopies
+ * featuring live diurnal backlit subsurface scattering, chlorophyll venation pulse & NPQ shimmer.
  */
 export function buildRealisticTreesInstanced(
   treeCoords: ReadonlyArray<readonly [number, number, number]>,
   disposables: Array<{ dispose: () => void }>,
   anisotropy = 4,
-): { group: THREE.Group; windUniform: WindUniforms } {
+): { group: THREE.Group; windUniform: WindUniforms; photoUniforms: TreePhotosynthesisUniforms } {
   const group = new THREE.Group();
   const windUniform: WindUniforms = { uTime: { value: 0 }, uWindFactor: { value: 1.0 } };
+  const photoUniforms: TreePhotosynthesisUniforms = {
+    uPhotoActivity: { value: 0.65 },
+    uRespirationGlow: { value: 0.0 },
+    uShowPhotoOverlay: { value: 1.0 },
+    uNpqHeat: { value: 0.0 },
+    uSunDir: { value: new THREE.Vector3(0.4, 0.85, 0.35) },
+  };
 
   // Tapered bark limb segment pivoted at bottom (0 -> 1)
   const limbGeo = new THREE.CylinderGeometry(0.036, 0.088, 1.0, 8);
@@ -1083,17 +1379,18 @@ export function buildRealisticTreesInstanced(
     color: 0xffffff,
     alphaTest: 0.4,
     side: THREE.DoubleSide,
-    roughness: 0.72,
+    roughness: 0.68,
     metalness: 0.02,
   });
-  foliageMat.customProgramCacheKey = () => 'tree-leaf-spray-wind-v3';
+  foliageMat.customProgramCacheKey = () => 'tree-leaf-spray-wind-sss-npq-v5';
   foliageMat.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, windUniform);
+    Object.assign(shader.uniforms, windUniform, photoUniforms);
     shader.vertexShader =
-      `uniform float uTime;\nuniform float uWindFactor;\n` +
+      `uniform float uTime;\nuniform float uWindFactor;\nvarying vec3 vTreeWorldPos;\nvarying vec3 vTreeWorldNorm;\nvarying vec2 vTreeUv;\n` +
       shader.vertexShader.replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
+         vTreeUv = uv;
          vec4 tInstWp = vec4(transformed, 1.0);
          #ifdef USE_INSTANCING
            tInstWp = instanceMatrix * tInstWp;
@@ -1102,7 +1399,47 @@ export function buildRealisticTreesInstanced(
          float windSpeed = 1.0 + (uWindFactor - 1.0) * 0.65;
          float tPhase = uTime * 1.6 * windSpeed + tInstWp.x * 0.7 + tInstWp.z * 0.55;
          transformed.x += sin(tPhase) * 0.068 * uWindFactor * tipFlex;
-         transformed.z += cos(tPhase * 0.87) * 0.052 * uWindFactor * tipFlex;`,
+         transformed.z += cos(tPhase * 0.87) * 0.052 * uWindFactor * tipFlex;
+         vec4 twp = modelMatrix * tInstWp;
+         vTreeWorldPos = twp.xyz;
+         vec3 tInstNorm = normal;
+         #ifdef USE_INSTANCING
+           tInstNorm = mat3(instanceMatrix) * tInstNorm;
+         #endif
+         vTreeWorldNorm = normalize(mat3(modelMatrix) * tInstNorm);`,
+      );
+    shader.fragmentShader =
+      `uniform float uTime;
+       uniform float uPhotoActivity;
+       uniform float uRespirationGlow;
+       uniform float uShowPhotoOverlay;
+       uniform float uNpqHeat;
+       uniform vec3 uSunDir;
+       varying vec3 vTreeWorldPos;
+       varying vec3 vTreeWorldNorm;
+       varying vec2 vTreeUv;\n` +
+      shader.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+         vec3 nrm = normalize(vTreeWorldNorm);
+         vec3 lDir = normalize(uSunDir);
+         vec3 vDir = normalize(cameraPosition - vTreeWorldPos);
+         // View-dependent backlit subsurface scattering translucency
+         float backScatter = pow(clamp(dot(vDir, -normalize(lDir + nrm * 0.35)), 0.0, 1.0), 2.8);
+         float sunCatch = clamp(dot(nrm, lDir) * 0.5 + 0.5, 0.0, 1.0);
+         vec3 sssGlow = vec3(0.42, 0.92, 0.24) * backScatter * (0.22 + uPhotoActivity * 0.78);
+         // Travelling chlorophyll sap shimmer across outer canopy sprays
+         float sapPulse = pow(0.5 + 0.5 * sin(uTime * 3.1 - vTreeUv.y * 8.0 + vTreeWorldPos.x * 0.9), 2.5);
+         vec3 chloroGlow = mix(vec3(0.16, 0.78, 0.34), vec3(0.75, 0.96, 0.36), sapPulse)
+           * uPhotoActivity * (0.16 + sunCatch * 0.38) * (0.65 + 0.35 * sapPulse);
+         // Midday NPQ thermal dissipation shimmer on sunlit outer rims
+         float rim = pow(1.0 - abs(dot(vDir, nrm)), 2.2);
+         float npqFlicker = 0.65 + 0.35 * sin(uTime * 10.0 + vTreeWorldPos.x * 7.0 + vTreeWorldPos.z * 7.0);
+         vec3 npqAura = vec3(1.0, 0.44, 0.14) * uNpqHeat * (0.14 + rim * 0.52) * npqFlicker * sunCatch;
+         vec3 nightResp = vec3(0.44, 0.20, 0.14) * uRespirationGlow * 0.24;
+         vec3 baseGlow = sssGlow * 0.55 + chloroGlow * 0.25 + npqAura * 0.3;
+         vec3 fullGlow = sssGlow + chloroGlow * 0.85 + npqAura + nightResp;
+         totalEmissiveRadiance += mix(baseGlow, fullGlow, uShowPhotoOverlay);`,
       );
   };
 
@@ -1193,7 +1530,7 @@ export function buildRealisticTreesInstanced(
 
   group.add(limbsMesh, canopyMesh);
   disposables.push(limbGeo, barkMat, sprayGeo, foliageMat);
-  return { group, windUniform };
+  return { group, windUniform, photoUniforms };
 }
 
 function createResearchFarmGroundMaps(
@@ -1395,15 +1732,15 @@ export function buildFarmLandscape(
   const groundMaps = createResearchFarmGroundMaps(anisotropy, disposables);
   const windUniform: WindUniforms = { uTime: { value: 0 }, uWindFactor: { value: 1.0 } };
 
-  const terrainGeo = new THREE.PlaneGeometry(54, 54, 34, 34);
+  const terrainGeo = new THREE.PlaneGeometry(98, 98, 48, 48);
   const tPos = terrainGeo.attributes.position;
   for (let i = 0; i < tPos.count; i++) {
     const vx = tPos.getX(i);
     const vy = tPos.getY(i);
     const r = Math.hypot(vx, vy);
-    if (r > 11.5) {
-      const lift = Math.min(2.1, Math.pow((r - 11.5) / 14.0, 1.35) * 1.85);
-      const undulation = Math.sin(vx * 0.35) * Math.cos(vy * 0.32) * 0.28;
+    if (r > 39.5) {
+      const lift = Math.min(2.6, Math.pow((r - 39.5) / 14.0, 1.35) * 1.95);
+      const undulation = Math.sin(vx * 0.32) * Math.cos(vy * 0.28) * 0.3;
       tPos.setZ(i, lift + undulation);
     }
   }
@@ -1457,13 +1794,19 @@ export function buildFarmLandscape(
   });
 
   const fencePositions: Array<[number, number, number]> = [];
-  const fenceR = 9.8;
-  const postsPerSide = 8;
+  const fenceR = 13.6;
+  const postsPerSide = 11;
   for (let i = 0; i < postsPerSide; i++) {
     const t = -fenceR + (i / (postsPerSide - 1)) * fenceR * 2;
     fencePositions.push([t, -fenceR, 0]);
-    if (Math.abs(t) > 1.5) fencePositions.push([t, fenceR, 0]);
-    fencePositions.push([-fenceR, t, Math.PI / 2]);
+    // Leave central entry opening and front-left haul road gate open on +Z fence
+    if (Math.abs(t) > 1.8 && !(t > -13.2 && t < -7.2)) {
+      fencePositions.push([t, fenceR, 0]);
+    }
+    // Leave haul road passage clear near bottom-left corner of -X fence
+    if (!(t > 7.6 && t < 13.2)) {
+      fencePositions.push([-fenceR, t, Math.PI / 2]);
+    }
     fencePositions.push([fenceR, t, Math.PI / 2]);
   }
   const fencePosts = new THREE.InstancedMesh(postGeo, woodMat, fencePositions.length);
@@ -1482,11 +1825,15 @@ export function buildFarmLandscape(
   group.add(fencePosts);
 
   const railCoords: Array<[number, number, number]> = [];
-  for (let i = -3; i <= 3; i++) {
-    const pos = i * 2.55;
+  for (let i = -5; i <= 5; i++) {
+    const pos = i * 2.46;
     railCoords.push([pos, -fenceR, 0]);
-    if (Math.abs(pos) > 2.0) railCoords.push([pos, fenceR, 0]);
-    railCoords.push([-fenceR, pos, Math.PI / 2]);
+    if (Math.abs(pos) > 2.2 && !(pos > -13.2 && pos < -7.2)) {
+      railCoords.push([pos, fenceR, 0]);
+    }
+    if (!(pos > 7.6 && pos < 13.2)) {
+      railCoords.push([-fenceR, pos, Math.PI / 2]);
+    }
     railCoords.push([fenceR, pos, Math.PI / 2]);
   }
   const fenceRails = new THREE.InstancedMesh(railGeo, woodMat, railCoords.length * 2);
@@ -1526,10 +1873,10 @@ export function buildFarmLandscape(
   const cropBlossomMat = new THREE.MeshStandardMaterial({ color: 0xfef08a, roughness: 0.65 });
 
   const plotCenters: Array<[number, number]> = [
-    [-7.6, -7.2],
-    [7.6, -7.2],
-    [-7.6, 5.2],
-    [7.6, 5.2],
+    [-10.2, -9.8],
+    [10.2, -9.8],
+    [-10.2, 1.2],
+    [10.2, -0.4],
   ];
   const validCropCoords: Array<{ x: number; z: number; r: number; c: number }> = [];
   plotCenters.forEach(([cx, cz]) => {
@@ -1537,9 +1884,10 @@ export function buildFarmLandscape(
       for (let c = 0; c < 4; c++) {
         const px = cx + (c - 1.5) * 0.9;
         const pz = cz + (r - 1.5) * 0.95;
-        // Keep pond basin & FPO warehouse concrete apron free of stray trial crops
-        if (Math.hypot(px - 7.4, pz - 5.4) < 2.65) continue;
-        if (px > -16.2 && px < -4.1 && pz > 5.4 && pz < 13.8) continue;
+        // Keep pond basin, hero study tree, haul road, and distant FPO warehouse concrete apron free of stray trial crops
+        if (Math.hypot(px - 10.4, pz - 7.2) < 3.0) continue;
+        if (Math.hypot(px + 7.8, pz - 5.65) < 2.2) continue;
+        if (px > -29.0 && px < -14.0 && pz > 12.0 && pz < 26.5) continue;
         validCropCoords.push({ x: px, z: pz, r, c });
       }
     }
@@ -1655,18 +2003,18 @@ export function buildFarmLandscape(
       gx = Math.cos(angle) * rx;
       gz = Math.sin(angle) * rz;
     } else {
-      // Scattered meadows & plot edges
-      gx = (gRand() - 0.5) * 21;
-      gz = (gRand() - 0.5) * 21;
-      if (Math.abs(gx) < slabW * 0.55 && Math.abs(gz) < slabD * 0.55) {
-        gx += gx >= 0 ? 4.4 : -4.4;
+      // Scattered meadows & plot edges across enlarged research campus
+      gx = (gRand() - 0.5) * 32;
+      gz = (gRand() - 0.5) * 32;
+      if (Math.abs(gx) < slabW * 0.58 && Math.abs(gz) < slabD * 0.58) {
+        gx += gx >= 0 ? 6.2 : -6.2;
       }
-      // Keep grass clear of retention pond water & FPO concrete apron
-      if (Math.hypot(gx - 7.4, gz - 5.4) < 2.25) {
-        gx += 2.6;
+      // Keep grass clear of retention pond water, hero specimen, and distant FPO concrete apron
+      if (Math.hypot(gx - 10.4, gz - 7.2) < 2.65) {
+        gx += 3.0;
       }
-      if (gx > -16.2 && gx < -4.1 && gz > 5.4 && gz < 13.8) {
-        gz = 4.6 - gRand() * 1.1;
+      if (gx > -29.0 && gx < -14.0 && gz > 12.0 && gz < 26.5) {
+        gz = 10.2 - gRand() * 1.4;
       }
     }
     dummy.position.set(gx, -1.24, gz);
@@ -1782,12 +2130,12 @@ export function buildAtmosphereParticles(
     depthWrite: false,
   });
   const mistPuffs: AtmosphereParticleRig['mistPuffs'] = [];
-  [-1.7, 0, 1.7].forEach((mx, i) => {
-    [-1.1, 1.1].forEach((mz, j) => {
+  [-polyW * 0.62, 0, polyW * 0.62].forEach((mx, i) => {
+    [-polyD * 0.52, polyD * 0.52].forEach((mz, j) => {
       const puff = new THREE.Mesh(mistGeo, mistMat);
-      const baseY = 0.86 + ((i + j) % 2) * 0.22;
+      const baseY = 0.96 + ((i + j) % 2) * 0.28;
       puff.position.set(mx, baseY, mz);
-      puff.scale.set(1.8, 0.55, 1.4);
+      puff.scale.set(2.4, 0.72, 2.0);
       mistHazeGroup.add(puff);
       mistPuffs.push({
         mesh: puff,
@@ -1808,9 +2156,10 @@ export function buildAtmosphereParticles(
     opacity: 0.65,
   });
   const tankBubbles: AtmosphereParticleRig['tankBubbles'] = [];
+  const skidTankX = -polyW + 0.43;
   [
-    { x: -2.98, z: -2.12 },
-    { x: -2.98, z: -1.68 },
+    { x: skidTankX, z: -polyD + 0.5 },
+    { x: skidTankX, z: -polyD + 0.94 },
   ].forEach((tPos, tIdx) => {
     for (let b = 0; b < 5; b++) {
       const m = new THREE.Mesh(bubbleGeo, bubbleMat);

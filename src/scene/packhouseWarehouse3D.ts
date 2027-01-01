@@ -1,10 +1,16 @@
 import * as THREE from 'three';
 import { WarehouseState } from '../simulation/postHarvestPhysics';
+import {
+  buildPavedFarmToFpoRoad,
+  WH_COLD_DOOR_WORLD_X,
+  WH_COLD_DOOR_WORLD_Z,
+} from './farmRoadPath';
+import { attachSolarSiliconShader } from './graphicsShaders3D';
 
 /**
  * Industrial FPO (Farmer Producer Organization) Packhouse & Cold-Storage Factory
  * Dimensions: 11.2m (W) × 7.2m (D) × 4.4m (eave H) — ridge ~5.65m
- * Grounded on outer farm terrain at y = -1.24, centered at (-10.2, -1.24, 9.4)
+ * Grounded on outer farm terrain at y = -1.24, centered at (-21.5, -1.24, 18.5)
  *
  * Zones inside:
  *  - Zone A (Left): Twin-aisle Cold Storage Chambers with 4x 3-tier industrial pallet racks,
@@ -16,12 +22,12 @@ import { WarehouseState } from '../simulation/postHarvestPhysics';
  *    staging pallets, and dual loading-dock bays.
  * Exterior:
  *  - Concrete industrial yard slab with yellow lane markings, wheel stops, dock ramp & safety bollards
- *  - Parked refrigerated FPO cold-chain produce truck at Bay #2
+ *  - Docked refrigerated FPO cold-chain produce truck at Bay #2
  *  - Roof-mounted solar PV array + twin exterior commercial condensing units with copper headers
- *  - Gravel haul road linking the polyhouse apron to the FPO factory yard + harvest trolley
+ *  - Continuous paved Farm-to-FPO asphalt road & polyhouse entry ramp + animated Cold-Room Sliding Door
  */
 
-export const WAREHOUSE_POS = new THREE.Vector3(-10.2, -1.24, 9.4);
+export const WAREHOUSE_POS = new THREE.Vector3(-21.5, -1.24, 18.5);
 
 export interface PackhouseWarehouseRig {
   group: THREE.Group;
@@ -31,6 +37,7 @@ export interface PackhouseWarehouseRig {
     state: WarehouseState,
     isDay: boolean,
     isPlaying: boolean,
+    actorPos?: THREE.Vector3 | null,
   ) => void;
 }
 
@@ -181,12 +188,27 @@ export function buildPackhouseWarehouse(params: {
     metalness: 0.22,
   });
   const frontGlassMat = new THREE.MeshPhysicalMaterial({
-    color: 0xdff7f5,
-    roughness: 0.14,
-    clearcoat: 0.88,
+    color: 0xbfe9ea,
+    roughness: 0.12,
+    metalness: 0.12,
+    clearcoat: 0.9,
     transparent: true,
-    opacity: 0.14,
+    opacity: 0.42,
     depthWrite: false,
+  });
+  const shutterTex = createRibbedPanelTexture('#cbd5e1', '#64748b', 1, anisotropy, disposables);
+  shutterTex.rotation = Math.PI / 2;
+  shutterTex.center.set(0.5, 0.5);
+  shutterTex.repeat.set(6, 1);
+  const shutterMat = new THREE.MeshStandardMaterial({
+    map: shutterTex,
+    roughness: 0.42,
+    metalness: 0.58,
+  });
+  const coldDoorMat = new THREE.MeshStandardMaterial({
+    color: 0xe2ece9,
+    roughness: 0.34,
+    metalness: 0.38,
   });
   const roofMat = new THREE.MeshStandardMaterial({
     map: roofTex,
@@ -259,6 +281,8 @@ export function buildPackhouseWarehouse(params: {
   disposables.push(
     wallMat,
     frontGlassMat,
+    shutterMat,
+    coldDoorMat,
     roofMat,
     trimMat,
     steelMat,
@@ -338,17 +362,182 @@ export function buildPackhouseWarehouse(params: {
   const leftWall = new THREE.Mesh(sideWallGeo, wallMat);
   leftWall.position.set(-W / 2, FLOOR_Y + H / 2, 0);
   leftWall.castShadow = true;
+  leftWall.receiveShadow = true;
   const rightWall = new THREE.Mesh(sideWallGeo, wallMat);
   rightWall.position.set(W / 2, FLOOR_Y + H / 2, 0);
   rightWall.castShadow = true;
+  rightWall.receiveShadow = true;
   wh.add(leftWall, rightWall);
 
-  // Front transparent cutaway glass wall so the whole factory reads clearly
-  const frontGlassGeo = new THREE.PlaneGeometry(W - 0.15, H - 0.12);
-  const frontGlass = new THREE.Mesh(frontGlassGeo, frontGlassMat);
-  frontGlass.position.set(0, FLOOR_Y + H / 2, D / 2);
-  frontGlass.renderOrder = 4;
-  wh.add(frontGlass);
+  // Triangular gable-end walls sealing the pitched roof peaks on left and right sides
+  const gableShape = new THREE.Shape();
+  gableShape.moveTo(-D / 2, 0);
+  gableShape.lineTo(D / 2, 0);
+  gableShape.lineTo(0, 1.18);
+  gableShape.closePath();
+  const gableGeo = new THREE.ExtrudeGeometry(gableShape, { depth: 0.16, bevelEnabled: false });
+  gableGeo.rotateY(Math.PI / 2);
+  gableGeo.translate(-0.08, 0, 0);
+  const leftGable = new THREE.Mesh(gableGeo, wallMat);
+  leftGable.position.set(-W / 2, FLOOR_Y + H, 0);
+  leftGable.castShadow = true;
+  const rightGable = new THREE.Mesh(gableGeo, wallMat);
+  rightGable.position.set(W / 2, FLOOR_Y + H, 0);
+  rightGable.castShadow = true;
+  wh.add(leftGable, rightGable);
+
+  // =====================================================================
+  // 2B. ENCLOSED INSULATED FRONT FACADE (COLD-ROOM SLIDING DOOR, STAFF ENTRY & LOADING BAY SHUTTER)
+  // =====================================================================
+  const frontZ = D / 2;
+  const frontDisposables: Array<{ dispose: () => void }> = [];
+  const addFrontWallSegment = (cx: number, cy: number, width: number, height: number) => {
+    const geo = new THREE.BoxGeometry(width, height, 0.18);
+    const mesh = new THREE.Mesh(geo, wallMat);
+    mesh.position.set(cx, FLOOR_Y + cy, frontZ);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    wh.add(mesh);
+    frontDisposables.push(geo);
+  };
+
+  // Left Cold-Storage Zone front insulated PUF walls:
+  // Cold-room sliding blast door opening spans x in [-3.5, -1.3], y in [0, 2.9]
+  addFrontWallSegment(-4.55, H / 2, 2.1, H); // Left corner wall [-5.6..-3.5]
+  addFrontWallSegment(-2.4, 2.9 + (H - 2.9) / 2, 2.2, H - 2.9); // Cold-door upper lintel
+  addFrontWallSegment(-0.35, H / 2, 1.9, H); // Pier between cold door & staff entry [-1.3..+0.6]
+
+  // Staff personnel biosecurity entry opening spans x in [0.6, 1.6], y in [0, 2.25]
+  addFrontWallSegment(1.1, 2.25 + (H - 2.25) / 2, 1.0, H - 2.25); // Upper wall over staff door
+  addFrontWallSegment(1.825, H / 2, 0.45, H); // Pier between staff door & loading bay [1.6..2.05]
+
+  // Right Packhouse Loading Bay #2 opening spans x in [2.05, 4.45], y in [0, 3.05] (aligned with reefer truck x = 3.25)
+  addFrontWallSegment(3.25, 3.05 + (H - 3.05) / 2, 2.4, H - 3.05); // Loading dock header wall
+  addFrontWallSegment(5.025, H / 2, 1.15, H); // Right corner wall [4.45..5.6]
+
+  // 1) Animated Insulated Cold-Room Heavy Sliding Blast Door (x = -2.4 closed -> -4.55 open)
+  // Hollow 3-sided perimeter thermal door frame so sliding open reveals the real cold-storage interior
+  const coldJambGeo = new THREE.BoxGeometry(0.14, 2.96, 0.22);
+  const coldLintelGeo = new THREE.BoxGeometry(2.44, 0.14, 0.22);
+  const coldJambL = new THREE.Mesh(coldJambGeo, trimMat);
+  coldJambL.position.set(-3.54, FLOOR_Y + 1.48, frontZ);
+  const coldJambR = new THREE.Mesh(coldJambGeo, trimMat);
+  coldJambR.position.set(-1.26, FLOOR_Y + 1.48, frontZ);
+  const coldLintel = new THREE.Mesh(coldLintelGeo, trimMat);
+  coldLintel.position.set(-2.4, FLOOR_Y + 2.95, frontZ);
+  const coldRailGeo = new THREE.BoxGeometry(4.65, 0.1, 0.14);
+  const coldRail = new THREE.Mesh(coldRailGeo, steelMat);
+  coldRail.position.set(-3.45, FLOOR_Y + 3.04, frontZ + 0.16);
+
+  const coldDoorSlideGroup = new THREE.Group();
+  coldDoorSlideGroup.position.set(-2.4, 0, 0);
+
+  const coldDoorGeo = new THREE.BoxGeometry(2.26, 2.92, 0.14);
+  const coldDoor = new THREE.Mesh(coldDoorGeo, coldDoorMat);
+  coldDoor.position.set(0, FLOOR_Y + 1.46, frontZ + 0.12);
+  coldDoor.castShadow = true;
+  coldDoor.receiveShadow = true;
+  const coldHandleGeo = new THREE.BoxGeometry(0.08, 0.56, 0.08);
+  const coldHandle = new THREE.Mesh(coldHandleGeo, trimMat);
+  coldHandle.position.set(0.94, FLOOR_Y + 1.32, frontZ + 0.22);
+  // Frost-proof insulated triple-pane inspection porthole window on cold door
+  const coldWinFrameGeo = new THREE.BoxGeometry(0.76, 0.56, 0.18);
+  const coldWinFrame = new THREE.Mesh(coldWinFrameGeo, trimMat);
+  coldWinFrame.position.set(0, FLOOR_Y + 1.88, frontZ + 0.12);
+  const coldWinGlassGeo = new THREE.PlaneGeometry(0.64, 0.44);
+  const coldWinGlass = new THREE.Mesh(coldWinGlassGeo, frontGlassMat);
+  coldWinGlass.position.set(0, FLOOR_Y + 1.88, frontZ + 0.215);
+  // Cyan-and-yellow cold-room thermal threshold stripe
+  const coldStripeGeo = new THREE.BoxGeometry(2.22, 0.14, 0.02);
+  const coldStripe = new THREE.Mesh(coldStripeGeo, crateTealMat);
+  coldStripe.position.set(0, FLOOR_Y + 0.92, frontZ + 0.195);
+  coldDoorSlideGroup.add(coldDoor, coldHandle, coldWinFrame, coldWinGlass, coldStripe);
+  wh.add(coldJambL, coldJambR, coldLintel, coldRail, coldDoorSlideGroup);
+
+  // 2) Insulated Biosecurity Staff Access Door (x = 1.1, fully closed)
+  const staffFrameGeo = new THREE.BoxGeometry(1.08, 2.3, 0.22);
+  const staffFrame = new THREE.Mesh(staffFrameGeo, trimMat);
+  staffFrame.position.set(1.1, FLOOR_Y + 1.15, frontZ);
+  const staffLeafGeo = new THREE.BoxGeometry(0.94, 2.18, 0.12);
+  const staffLeaf = new THREE.Mesh(staffLeafGeo, crateTealMat);
+  staffLeaf.position.set(1.1, FLOOR_Y + 1.1, frontZ + 0.04);
+  staffLeaf.castShadow = true;
+  const staffWinGeo = new THREE.PlaneGeometry(0.42, 0.68);
+  const staffWin = new THREE.Mesh(staffWinGeo, frontGlassMat);
+  staffWin.position.set(1.1, FLOOR_Y + 1.54, frontZ + 0.105);
+  const staffBarGeo = new THREE.BoxGeometry(0.66, 0.055, 0.06);
+  const staffBar = new THREE.Mesh(staffBarGeo, steelMat);
+  staffBar.position.set(1.1, FLOOR_Y + 1.02, frontZ + 0.12);
+  wh.add(staffFrame, staffLeaf, staffWin, staffBar);
+
+  // 3) Commercial Overhead Sectional Roll-Up Shutter & Dock Shelter Cushions at Loading Bay #2 (x = 3.25)
+  const shutterGeo = new THREE.BoxGeometry(2.42, 3.04, 0.1);
+  const shutterMesh = new THREE.Mesh(shutterGeo, shutterMat);
+  shutterMesh.position.set(3.25, FLOOR_Y + 1.52, frontZ - 0.02);
+  shutterMesh.castShadow = true;
+  shutterMesh.receiveShadow = true;
+  const shutterBoxGeo = new THREE.BoxGeometry(2.68, 0.34, 0.32);
+  const shutterBox = new THREE.Mesh(shutterBoxGeo, trimMat);
+  shutterBox.position.set(3.25, FLOOR_Y + 3.16, frontZ + 0.14);
+  // Black weatherproof dock-seal bumper pads framing the loading bay
+  const dockPadSideGeo = new THREE.BoxGeometry(0.24, 3.08, 0.28);
+  const dockPadTopGeo = new THREE.BoxGeometry(2.86, 0.26, 0.28);
+  const dockPadL = new THREE.Mesh(dockPadSideGeo, rubberMat);
+  dockPadL.position.set(2.02, FLOOR_Y + 1.54, frontZ + 0.16);
+  const dockPadR = new THREE.Mesh(dockPadSideGeo, rubberMat);
+  dockPadR.position.set(4.48, FLOOR_Y + 1.54, frontZ + 0.16);
+  const dockPadTop = new THREE.Mesh(dockPadTopGeo, rubberMat);
+  dockPadTop.position.set(3.25, FLOOR_Y + 3.05, frontZ + 0.16);
+  // Vision lite windows across sectional dock shutter
+  const dockLiteGeo = new THREE.PlaneGeometry(0.42, 0.24);
+  for (const lx of [2.58, 3.25, 3.92]) {
+    const lite = new THREE.Mesh(dockLiteGeo, frontGlassMat);
+    lite.position.set(lx, FLOOR_Y + 1.78, frontZ + 0.036);
+    wh.add(lite);
+  }
+  // Yellow/black safety hazard base kickplate & dock bumper blocks
+  const dockBumperGeo = new THREE.BoxGeometry(0.32, 0.28, 0.18);
+  for (const bx of [2.25, 4.25]) {
+    const bump = new THREE.Mesh(dockBumperGeo, rubberMat);
+    bump.position.set(bx, FLOOR_Y + 0.12, frontZ + 0.18);
+    wh.add(bump);
+  }
+  wh.add(shutterMesh, shutterBox, dockPadL, dockPadR, dockPadTop);
+
+  // 4) Upper Clerestory Observation Windows (sealed double-glazed panes with dark steel mullions)
+  const clereFrameGeo = new THREE.BoxGeometry(1.5, 0.62, 0.22);
+  const clereGlassGeo = new THREE.PlaneGeometry(1.36, 0.48);
+  for (const wx of [-4.55, -0.35]) {
+    const cf = new THREE.Mesh(clereFrameGeo, trimMat);
+    cf.position.set(wx, FLOOR_Y + 3.48, frontZ);
+    const cg = new THREE.Mesh(clereGlassGeo, frontGlassMat);
+    cg.position.set(wx, FLOOR_Y + 3.48, frontZ + 0.115);
+    wh.add(cf, cg);
+  }
+
+  frontDisposables.push(
+    gableGeo,
+    coldJambGeo,
+    coldLintelGeo,
+    coldDoorGeo,
+    coldRailGeo,
+    coldHandleGeo,
+    coldWinFrameGeo,
+    coldWinGlassGeo,
+    coldStripeGeo,
+    staffFrameGeo,
+    staffLeafGeo,
+    staffWinGeo,
+    staffBarGeo,
+    shutterGeo,
+    shutterBoxGeo,
+    dockPadSideGeo,
+    dockPadTopGeo,
+    dockLiteGeo,
+    dockBumperGeo,
+    clereFrameGeo,
+    clereGlassGeo,
+  );
 
   // Interior structural steel I-beam columns & pitched roof trusses (5 bays)
   const colGeo = new THREE.BoxGeometry(0.2, H + 0.1, 0.2);
@@ -414,13 +603,14 @@ export function buildPackhouseWarehouse(params: {
   ridgeCap.position.set(0, FLOOR_Y + H + 1.24, 0);
   wh.add(roofFront, roofBack, ridgeCap);
 
-  // Roof Solar PV array powering compressors (8 tilted panel arrays)
+  // Roof Solar PV array powering compressors (8 tilted panel arrays with monocrystalline silicon shader)
   const pvGeo = new THREE.BoxGeometry(2.15, 0.05, 1.35);
   const pvMat = new THREE.MeshStandardMaterial({
     map: pvTex,
-    roughness: 0.18,
-    metalness: 0.48,
+    roughness: 0.14,
+    metalness: 0.56,
   });
+  const fpoPvUniforms = attachSolarSiliconShader(pvMat, 'fpo-roof-solar-silicon-v1');
   for (let row = 0; row < 4; row++) {
     const px = -3.7 + row * 2.46;
     const pF = new THREE.Mesh(pvGeo, pvMat);
@@ -462,9 +652,54 @@ export function buildPackhouseWarehouse(params: {
   coldLight.position.set(-2.6, FLOOR_Y + H - 0.5, 0);
   const packLight = new THREE.PointLight(0xffe7bd, 1.8, 12, 1.7);
   packLight.position.set(3.1, FLOOR_Y + H - 0.5, 0.5);
-  const yardFlood = new THREE.PointLight(0xffdfad, 0.0, 18, 1.8);
+  const yardFlood = new THREE.PointLight(0xffdfad, 0.0, 20, 1.65);
   yardFlood.position.set(1.5, FLOOR_Y + H + 0.1, D / 2 + 1.6);
-  wh.add(coldLight, packLight, yardFlood);
+  const dockFloodLeft = new THREE.PointLight(0xffe0b2, 0.0, 16, 1.7);
+  dockFloodLeft.position.set(-3.2, FLOOR_Y + H - 0.05, D / 2 + 1.35);
+  wh.add(coldLight, packLight, yardFlood, dockFloodLeft);
+
+  // Exterior eave-mounted LED dock floodlight housings, emissive lenses & warm ground light pools
+  const dockHousingGeo = new THREE.BoxGeometry(0.46, 0.14, 0.22);
+  const dockLensGeo = new THREE.PlaneGeometry(0.38, 0.12);
+  const dockLensMat = new THREE.MeshBasicMaterial({ color: 0xffe9c2 });
+  const dockPoolCanvas = document.createElement('canvas');
+  dockPoolCanvas.width = 128;
+  dockPoolCanvas.height = 128;
+  const dpCtx = dockPoolCanvas.getContext('2d');
+  if (dpCtx) {
+    const g = dpCtx.createRadialGradient(64, 64, 6, 64, 64, 62);
+    g.addColorStop(0, 'rgba(255, 224, 166, 0.52)');
+    g.addColorStop(0.5, 'rgba(255, 206, 130, 0.18)');
+    g.addColorStop(1, 'rgba(255, 200, 120, 0.0)');
+    dpCtx.fillStyle = g;
+    dpCtx.fillRect(0, 0, 128, 128);
+  }
+  const dockPoolTex = new THREE.CanvasTexture(dockPoolCanvas);
+  dockPoolTex.colorSpace = THREE.SRGBColorSpace;
+  const dockPoolGeo = new THREE.PlaneGeometry(5.2, 4.4);
+  const dockPoolMat = new THREE.MeshBasicMaterial({
+    map: dockPoolTex,
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const dockLightPools: THREE.Mesh[] = [];
+  for (const fx of [-3.2, 1.5, 4.0]) {
+    const housing = new THREE.Mesh(dockHousingGeo, trimMat);
+    housing.position.set(fx, FLOOR_Y + H + 0.05, D / 2 + 0.68);
+    housing.rotation.x = 0.45;
+    const lens = new THREE.Mesh(dockLensGeo, dockLensMat);
+    lens.position.set(fx, FLOOR_Y + H - 0.01, D / 2 + 0.75);
+    lens.rotation.x = Math.PI / 2 - 0.45;
+    wh.add(housing, lens);
+
+    const pool = new THREE.Mesh(dockPoolGeo, dockPoolMat);
+    pool.rotation.x = -Math.PI / 2;
+    pool.position.set(fx, FLOOR_Y - 0.06, D / 2 + 2.15);
+    wh.add(pool);
+    dockLightPools.push(pool);
+  }
 
   // =====================================================================
   // 3. ZONE A — 4× HEAVY 3-TIER SELECTIVE PALLET RACKS (36 CRATE SLOTS)
@@ -737,9 +972,9 @@ export function buildPackhouseWarehouse(params: {
   const copperHeader = new THREE.Mesh(copperHeaderGeo, copperMat);
   wh.add(copperHeader);
 
-  // Parked Refrigerated FPO Produce Truck at Bay #2
+  // Parked Refrigerated FPO Produce Truck backed cleanly against Loading Bay #2 dock bumpers
   const truck = new THREE.Group();
-  truck.position.set(3.25, 0.0, D / 2 + 4.35);
+  truck.position.set(3.25, 0.0, D / 2 + 2.65);
   const trBoxGeo = new THREE.BoxGeometry(2.1, 2.25, 4.1);
   const trSideMat = new THREE.MeshStandardMaterial({ map: truckTex, roughness: 0.42, metalness: 0.12 });
   const trBox = new THREE.Mesh(trBoxGeo, [trSideMat, trSideMat, whitePaintMat, whitePaintMat, whitePaintMat, whitePaintMat]);
@@ -766,23 +1001,27 @@ export function buildPackhouseWarehouse(params: {
   const reeferGeo = new THREE.BoxGeometry(1.1, 0.48, 0.65);
   const reefer = new THREE.Mesh(reeferGeo, trimMat);
   reefer.position.set(0, 3.12, 1.38);
-  truck.add(trBox, trCab, trWind, trChassis, reefer);
+
+  // Glowing reefer cold-chain status beacon + amber cab clearance & headlamp accents
+  const reeferBeaconGeo = new THREE.SphereGeometry(0.065, 10, 8);
+  const reeferBeaconMat = new THREE.MeshBasicMaterial({ color: 0x34d399 });
+  const reeferBeacon = new THREE.Mesh(reeferBeaconGeo, reeferBeaconMat);
+  reeferBeacon.position.set(0.42, 3.24, 1.72);
+  const cabLampGeo = new THREE.BoxGeometry(0.24, 0.11, 0.06);
+  const cabLampMat = new THREE.MeshBasicMaterial({ color: 0xfde68a });
+  const leftLamp = new THREE.Mesh(cabLampGeo, cabLampMat);
+  leftLamp.position.set(-0.68, 1.08, 3.38);
+  const rightLamp = new THREE.Mesh(cabLampGeo, cabLampMat);
+  rightLamp.position.set(0.68, 1.08, 3.38);
+
+  truck.add(trBox, trCab, trWind, trChassis, reefer, reeferBeacon, leftLamp, rightLamp);
   wh.add(truck);
 
-  // Gravel Haul Road linking polyhouse yard to FPO factory + animated harvest trolley
-  const laneGeo = new THREE.PlaneGeometry(3.2, 6.2);
-  const laneMat = new THREE.MeshStandardMaterial({
-    color: 0x3b423d,
-    roughness: 0.94,
-    metalness: 0.04,
-  });
-  const lane = new THREE.Mesh(laneGeo, laneMat);
-  lane.rotation.x = -Math.PI / 2;
-  lane.rotation.z = -0.58;
-  lane.position.set(-5.6, -1.225, 4.9);
-  lane.receiveShadow = true;
-  group.add(lane);
+  // Continuous Paved Farm-to-FPO Access Road linking Polyhouse Front Door -> FPO Cold-Room Sliding Door
+  const pavedRoad = buildPavedFarmToFpoRoad({ anisotropy, disposables });
+  group.add(pavedRoad.group);
 
+  // Utility staging harvest trolley parked cleanly beside the FPO cold-room forecourt
   const trolley = new THREE.Group();
   const trDeckGeo = new THREE.BoxGeometry(0.72, 0.06, 1.15);
   const trWheelSmallGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.06, 10);
@@ -797,6 +1036,8 @@ export function buildPackhouseWarehouse(params: {
   const trCrate = new THREE.Mesh(crateGeo, crateTealMat);
   trCrate.position.y = 0.38;
   trolley.add(trDeck, trCrate);
+  trolley.position.set(WAREHOUSE_POS.x - 4.75, -1.215, WAREHOUSE_POS.z + 5.65);
+  trolley.rotation.y = 0.32;
   group.add(trolley);
 
   disposables.push(
@@ -809,7 +1050,7 @@ export function buildPackhouseWarehouse(params: {
     bollardGeo,
     backWallGeo,
     sideWallGeo,
-    frontGlassGeo,
+    ...frontDisposables,
     colGeo,
     rafterGeo,
     tieBeamGeo,
@@ -868,8 +1109,16 @@ export function buildPackhouseWarehouse(params: {
     trChassisGeo,
     trWheelGeo,
     reeferGeo,
-    laneGeo,
-    laneMat,
+    dockHousingGeo,
+    dockLensGeo,
+    dockLensMat,
+    dockPoolTex,
+    dockPoolGeo,
+    dockPoolMat,
+    reeferBeaconGeo,
+    reeferBeaconMat,
+    cabLampGeo,
+    cabLampMat,
     trDeckGeo,
     trWheelSmallGeo,
   );
@@ -917,9 +1166,40 @@ export function buildPackhouseWarehouse(params: {
     state: WarehouseState,
     isDay: boolean,
     isPlaying: boolean,
+    actorPos?: THREE.Vector3 | null,
   ) => {
     redrawScada(state);
-    yardFlood.intensity = isDay ? 0.0 : 3.2;
+    fpoPvUniforms.uIrradiance.value = isDay ? 0.88 : 0.05;
+    yardFlood.intensity = isDay ? 0.0 : 3.6;
+    dockFloodLeft.intensity = isDay ? 0.0 : 2.8;
+    dockLensMat.color.setHex(isDay ? 0x64748b : 0xfff1cf);
+    dockPoolMat.opacity = isDay ? 0.0 : 0.72;
+    for (let i = 0; i < dockLightPools.length; i++) {
+      dockLightPools[i].visible = !isDay;
+    }
+
+    // Automatically slide Cold-Room Blast Door open when the farmer approaches with harvest or enters/exits
+    let coldDoorOpen = false;
+    if (actorPos) {
+      const distToDoor = Math.hypot(
+        actorPos.x - WH_COLD_DOOR_WORLD_X,
+        actorPos.z - WH_COLD_DOOR_WORLD_Z,
+      );
+      if (distToDoor < 3.65) coldDoorOpen = true;
+    }
+    const targetDoorX = coldDoorOpen ? -4.52 : -2.4;
+    coldDoorSlideGroup.position.x = THREE.MathUtils.damp(
+      coldDoorSlideGroup.position.x,
+      targetDoorX,
+      6.5,
+      delta,
+    );
+
+    // Reefer refrigeration status beacon pulses emerald when on-target, amber on thermal alert
+    const tempAlert = state.chamberTempC < 9.5 || state.chamberTempC > 16;
+    const beaconPulse = 0.65 + 0.35 * Math.sin(elapsed * (tempAlert ? 6.0 : 2.6));
+    reeferBeaconMat.color.setHex(tempAlert ? 0xf59e0b : 0x34d399).multiplyScalar(isDay ? 0.85 : 1.0 + beaconPulse * 0.4);
+    cabLampMat.color.setHex(isDay ? 0x94a3b8 : 0xfef08a);
 
     if (isPlaying) {
       const spin = delta * (4.8 + state.coolingLoadKw * 5.0);
@@ -967,15 +1247,6 @@ export function buildPackhouseWarehouse(params: {
         slot.tomMat.color.setHex(col);
       }
     }
-
-    const tp = state.transferPulse;
-    const tPos = tp > 0 ? 1 - tp : 0.85;
-    trolley.position.set(
-      THREE.MathUtils.lerp(-4.2, -7.2, tPos),
-      -1.24,
-      THREE.MathUtils.lerp(3.5, 6.2, tPos),
-    );
-    trolley.rotation.y = Math.atan2(-3.0, 2.7);
   };
 
   return { group, update };

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { SoilTypeId } from '../types/classroom';
 
 export interface SoilTextureSet {
+  organicCapMap: THREE.CanvasTexture;
   topsoilMap: THREE.CanvasTexture;
   loamMap: THREE.CanvasTexture;
   subsoilMap: THREE.CanvasTexture;
@@ -17,6 +18,130 @@ export interface SoilTextureSet {
     bedrock: THREE.CanvasTexture;
   };
   disposables: Array<{ dispose: () => void }>;
+}
+
+/**
+ * Coherent 2D pedological undulation function shared between adjacent wavy horizon meshes
+ * and perimeter seam lines so O -> Ap -> B1 -> B2 -> C strata interlock seamlessly.
+ */
+export function evalHorizonWave(x: number, z: number, phase: number): number {
+  return (
+    Math.sin(x * 1.45 + phase) * Math.cos(z * 1.15 - phase * 0.7) * 0.58 +
+    Math.sin(x * 2.9 - z * 2.2 + phase * 1.6) * 0.28 +
+    Math.cos(x * 5.1 + z * 4.4 - phase) * 0.14
+  );
+}
+
+/**
+ * Builds a subdivided soil horizon slab whose top & bottom faces undulate organically
+ * while cutaway walls show subtle granular relief.
+ */
+export function buildWavyHorizonGeometry(
+  w: number,
+  d: number,
+  topWaveAmp: number,
+  botWaveAmp: number,
+  topPhase: number,
+  botPhase: number,
+): THREE.BoxGeometry {
+  const geo = new THREE.BoxGeometry(w, 1, d, 24, 4, 20);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const vx = pos.getX(i);
+    const vy = pos.getY(i);
+    const vz = pos.getZ(i);
+    // Interpolate vertical undulation smoothly from bottom (-0.5) to top (+0.5)
+    const t = THREE.MathUtils.clamp(vy + 0.5, 0, 1);
+    const dyBot = botWaveAmp > 0 ? evalHorizonWave(vx, vz, botPhase) * botWaveAmp : 0;
+    const dyTop = topWaveAmp > 0 ? evalHorizonWave(vx, vz, topPhase) * topWaveAmp : 0;
+    pos.setY(i, vy + dyBot * (1 - t) + dyTop * t);
+
+    // Subtle natural rough-hewn granular wall micro-relief
+    if (Math.abs(vy) < 0.48 && (Math.abs(vx) > w * 0.48 || Math.abs(vz) > d * 0.48)) {
+      const n =
+        Math.sin(vx * 3.8 + vy * 14.0 + vz * 3.1) * 0.011 +
+        Math.cos(vx * 7.2 - vz * 6.4) * 0.006;
+      pos.setX(i, vx + Math.sign(vx) * n);
+      pos.setZ(i, vz + Math.sign(vz) * n);
+    }
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a closed perimeter wavy seam line loop hugging an undulating horizon boundary.
+ */
+export function buildWavySeamGeometry(
+  w: number,
+  d: number,
+  waveAmp: number,
+  phase: number,
+  stepsPerSide = 24,
+): THREE.BufferGeometry {
+  const hw = w * 0.5 + 0.012;
+  const hd = d * 0.5 + 0.012;
+  const pts: THREE.Vector3[] = [];
+  const pushEdge = (x0: number, z0: number, x1: number, z1: number) => {
+    for (let i = 0; i < stepsPerSide; i++) {
+      const t = i / stepsPerSide;
+      const x = x0 + (x1 - x0) * t;
+      const z = z0 + (z1 - z0) * t;
+      const y = evalHorizonWave(x, z, phase) * waveAmp;
+      pts.push(new THREE.Vector3(x, y, z));
+    }
+  };
+  pushEdge(-hw, -hd, hw, -hd);
+  pushEdge(hw, -hd, hw, hd);
+  pushEdge(hw, hd, -hw, hd);
+  pushEdge(-hw, hd, -hw, -hd);
+  return new THREE.BufferGeometry().setFromPoints(pts);
+}
+
+function buildOrganicHumusTexture(anisotropy: number): THREE.CanvasTexture {
+  const w = 512;
+  const h = 512;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+  const rand = mulberry32(4207);
+
+  ctx.fillStyle = '#251a12';
+  ctx.fillRect(0, 0, w, h);
+
+  // Rich dark compost humus clods
+  for (let i = 0; i < 1800; i++) {
+    const x = rand() * w;
+    const y = rand() * h;
+    const r = 1.5 + rand() * 5.2;
+    ctx.fillStyle = i % 3 === 0 ? '#18100a' : i % 3 === 1 ? '#36261a' : '#2d1f15';
+    ctx.beginPath();
+    ctx.ellipse(x, y, r * 1.2, r * 0.85, rand() * Math.PI, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Decomposing plant mulch fibers & leaf litter fragments
+  for (let i = 0; i < 420; i++) {
+    const x = rand() * w;
+    const y = rand() * h;
+    const len = 5 + rand() * 14;
+    const ang = rand() * Math.PI * 2;
+    ctx.strokeStyle = i % 4 === 0 ? '#6e5638' : '#4a3824';
+    ctx.lineWidth = 0.8 + rand() * 1.1;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 3);
+  tex.anisotropy = anisotropy;
+  return tex;
 }
 
 function mulberry32(seedInit: number) {
@@ -314,6 +439,21 @@ function buildDepthRulerTexture(anisotropy: number): THREE.CanvasTexture {
     ctx.fillText(label, w - 36, y);
   });
 
+  // 5-Horizon Pedological Code Stamps along left ruler edge (O, Ap, B1, B2, C)
+  const horizons: Array<{ frac: number; code: string; color: string }> = [
+    { frac: 0.04, code: 'O', color: '#a7f3d0' },
+    { frac: 0.16, code: 'Ap', color: '#5eead4' },
+    { frac: 0.44, code: 'B1', color: '#38bdf8' },
+    { frac: 0.78, code: 'B2', color: '#fb923c' },
+    { frac: 0.96, code: 'C', color: '#94a3b8' },
+  ];
+  ctx.textAlign = 'left';
+  ctx.font = 'bold 14px "Source Code Pro", monospace';
+  horizons.forEach((hz) => {
+    ctx.fillStyle = hz.color;
+    ctx.fillText(hz.code, 10, 20 + hz.frac * (h - 40));
+  });
+
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = anisotropy;
@@ -368,6 +508,7 @@ export function createSoilTexturesForType(
   soilType: SoilTypeId,
   anisotropy: number,
 ): SoilTextureSet {
+  const organicCapMap = buildOrganicHumusTexture(anisotropy);
   const topsoilMap = buildHorizonTexture('topsoil', soilType, anisotropy);
   const loamMap = buildHorizonTexture('loam', soilType, anisotropy);
   const subsoilMap = buildHorizonTexture('subsoil', soilType, anisotropy);
@@ -402,13 +543,14 @@ export function createSoilTexturesForType(
   const meta = metaBySoil[soilType];
 
   const horizonPlaqueMaps = {
-    topsoil: buildHorizonPlaqueTexture('O/Ap', 'Topsoil & Humus', meta.top, '#5eead4', anisotropy),
+    topsoil: buildHorizonPlaqueTexture('O/Ap', 'Humus & Topsoil', meta.top, '#5eead4', anisotropy),
     loam: buildHorizonPlaqueTexture('B1', 'Active Root Zone', meta.loam, '#38bdf8', anisotropy),
     subsoil: buildHorizonPlaqueTexture('B2', 'Subsoil & Drain', meta.sub, '#fb923c', anisotropy),
     bedrock: buildHorizonPlaqueTexture('C/R', 'Parent Rock & Tile', meta.rock, '#94a3b8', anisotropy),
   };
 
   return {
+    organicCapMap,
     topsoilMap,
     loamMap,
     subsoilMap,
@@ -419,6 +561,7 @@ export function createSoilTexturesForType(
     rulerLabelMap,
     horizonPlaqueMaps,
     disposables: [
+      organicCapMap,
       topsoilMap,
       loamMap,
       subsoilMap,
@@ -517,8 +660,9 @@ export function buildSoilClastsInstancedMesh(
 }
 
 /**
- * Generates 3D tapered branching root systems (primary taproot + secondary & tertiary lateral roots)
- * packed into a single InstancedMesh for realistic below-ground architecture at 60 FPS.
+ * Generates a 4-order botanical root system (central taproot + 8 primary laterals +
+ * 8 secondary sinkers + 12 fine hydrotropic feeder root-hairs per plant = 696 instanced elements)
+ * packed into a single InstancedMesh for crisp 60 FPS subterranean detail.
  */
 export function buildBotanicalRootsInstanced(
   bedXs: readonly number[],
@@ -529,21 +673,21 @@ export function buildBotanicalRootsInstanced(
   material: THREE.MeshStandardMaterial;
 } {
   // Tapered cylinder pivoted at top (y=0 down to y=-1)
-  const geo = new THREE.CylinderGeometry(0.004, 0.011, 1.0, 6);
+  const geo = new THREE.CylinderGeometry(0.0034, 0.0115, 1.0, 6);
   // Flip so thicker crown is at y=0, fine tip at y=-1
   geo.rotateX(Math.PI);
   geo.translate(0, -0.5, 0);
 
   const mat = new THREE.MeshStandardMaterial({
-    color: 0xd9f2e6,
+    color: 0xe6f6ee,
     emissive: 0x134e4a,
-    emissiveIntensity: 0.2,
-    roughness: 0.62,
+    emissiveIntensity: 0.22,
+    roughness: 0.58,
     metalness: 0.04,
   });
 
-  // Per plant: 1 main taproot + 6 lateral branches + 6 fine rootlets = 13 segments * 24 plants = 312
-  const segmentsPerPlant = 13;
+  // Per plant: 1 taproot + 8 primary laterals + 8 secondary sinkers + 12 fine feeder root hairs = 29
+  const segmentsPerPlant = 29;
   const count = bedXs.length * plantZs.length * segmentsPerPlant;
   const mesh = new THREE.InstancedMesh(geo, mat, count);
   mesh.frustumCulled = false;
@@ -553,6 +697,8 @@ export function buildBotanicalRootsInstanced(
   const dir = new THREE.Vector3();
   const start = new THREE.Vector3();
   const end = new THREE.Vector3();
+  const hairStart = new THREE.Vector3();
+  const hairEnd = new THREE.Vector3();
   const color = new THREE.Color();
 
   let idx = 0;
@@ -560,57 +706,79 @@ export function buildBotanicalRootsInstanced(
     plantZs.forEach((pz, cIdx) => {
       const rand = mulberry32(101 + rIdx * 37 + cIdx * 13);
 
-      // 1. Central vertical taproot (down to -0.44 normalized depth)
+      // 1. Central vertical taproot (down to -0.45 normalized depth)
       start.set(bx, 0.01, pz);
-      end.set(bx + (rand() - 0.5) * 0.02, -0.42, pz + (rand() - 0.5) * 0.02);
+      end.set(bx + (rand() - 0.5) * 0.022, -0.45, pz + (rand() - 0.5) * 0.022);
       dir.copy(end).sub(start);
       const tapLen = dir.length();
       dummy.position.copy(start);
       dummy.quaternion.setFromUnitVectors(up, dir.normalize());
-      dummy.scale.set(1.3, tapLen, 1.3);
+      dummy.scale.set(1.35, tapLen, 1.35);
       dummy.updateMatrix();
       mesh.setMatrixAt(idx, dummy.matrix);
-      mesh.setColorAt(idx, color.setHex(0xe2f5ea));
+      mesh.setColorAt(idx, color.setHex(0xe8dfd0));
       idx++;
 
-      // 2. 6 primary lateral roots radiating across topsoil & root zone
-      for (let b = 0; b < 6; b++) {
-        const depthStart = -0.04 - b * 0.052;
-        const angle = (b / 6) * Math.PI * 2 + rIdx * 0.8 + cIdx * 0.5;
-        const reach = 0.1 + (b % 2) * 0.06 + rand() * 0.04;
-        const drop = 0.08 + rand() * 0.07;
+      // 2. 8 primary lateral roots radiating across topsoil & B1 root zone (hydrotropic bias along drip row Z)
+      let hairsEmitted = 0;
+      for (let b = 0; b < 8; b++) {
+        const depthStart = -0.032 - b * 0.044;
+        const angle = (b / 8) * Math.PI * 2 + rIdx * 0.7 + cIdx * 0.45;
+        const reachX = (0.095 + (b % 2) * 0.055 + rand() * 0.038) * 0.92;
+        const reachZ = (0.115 + (b % 2) * 0.065 + rand() * 0.042) * 1.12; // hydrotropic reach along emitter line
+        const drop = 0.068 + rand() * 0.064;
 
         start.set(bx, depthStart, pz);
         end.set(
-          bx + Math.cos(angle) * reach,
+          bx + Math.cos(angle) * reachX,
           depthStart - drop,
-          pz + Math.sin(angle) * reach,
+          pz + Math.sin(angle) * reachZ,
         );
         dir.copy(end).sub(start);
         const len = dir.length();
         dummy.position.copy(start);
         dummy.quaternion.setFromUnitVectors(up, dir.normalize());
-        dummy.scale.set(0.75, len, 0.75);
+        dummy.scale.set(0.76, len, 0.76);
         dummy.updateMatrix();
         mesh.setMatrixAt(idx, dummy.matrix);
-        mesh.setColorAt(idx, color.setHex(0x99f6e4));
+        mesh.setColorAt(idx, color.setHex(0xd4ece2));
         idx++;
 
-        // 3. Tertiary capillary sinker from lateral tip
-        const subEndX = end.x + Math.cos(angle + 0.35) * 0.055;
-        const subEndZ = end.z + Math.sin(angle + 0.35) * 0.055;
-        const subEndY = Math.max(-0.46, end.y - (0.08 + rand() * 0.07));
-        start.copy(end);
-        end.set(subEndX, subEndY, subEndZ);
-        dir.copy(end).sub(start);
+        // 3. Secondary capillary sinker descending from lateral tip
+        const sinkX = end.x + Math.cos(angle + 0.32) * 0.055;
+        const sinkZ = end.z + Math.sin(angle + 0.32) * 0.06;
+        const sinkY = Math.max(-0.48, end.y - (0.08 + rand() * 0.075));
+        hairStart.copy(end);
+        hairEnd.set(sinkX, sinkY, sinkZ);
+        dir.copy(hairEnd).sub(hairStart);
         const subLen = dir.length();
-        dummy.position.copy(start);
+        dummy.position.copy(hairStart);
         dummy.quaternion.setFromUnitVectors(up, dir.normalize());
-        dummy.scale.set(0.45, subLen, 0.45);
+        dummy.scale.set(0.46, subLen, 0.46);
         dummy.updateMatrix();
         mesh.setMatrixAt(idx, dummy.matrix);
-        mesh.setColorAt(idx, color.setHex(0x5eead4));
+        mesh.setColorAt(idx, color.setHex(0xa7f3d0));
         idx++;
+
+        // 4. Fine feeder root hairs sprouting from active root zone tips (12 total per plant)
+        const hairCount = b < 4 ? 2 : 1;
+        for (let h = 0; h < hairCount && hairsEmitted < 12; h++) {
+          const tLerp = 0.35 + h * 0.45;
+          hairStart.lerpVectors(end, hairEnd, tLerp);
+          const hAngle = angle + (h === 0 ? 0.95 : -0.95) + (rand() - 0.5) * 0.4;
+          const hReach = 0.036 + rand() * 0.028;
+          const hDrop = 0.028 + rand() * 0.032;
+          dir.set(Math.cos(hAngle) * hReach, -hDrop, Math.sin(hAngle) * hReach);
+          const hLen = dir.length();
+          dummy.position.copy(hairStart);
+          dummy.quaternion.setFromUnitVectors(up, dir.normalize());
+          dummy.scale.set(0.24, hLen, 0.24);
+          dummy.updateMatrix();
+          mesh.setMatrixAt(idx, dummy.matrix);
+          mesh.setColorAt(idx, color.setHex(0xf0fdfa));
+          idx++;
+          hairsEmitted++;
+        }
       }
     });
   });
@@ -621,3 +789,180 @@ export function buildBotanicalRootsInstanced(
 
   return { mesh, geometry: geo, material: mat };
 }
+
+export interface SoilEcologyRig {
+  group: THREE.Group;
+  macroporesMesh: THREE.InstancedMesh;
+  macroporesMat: THREE.MeshPhysicalMaterial;
+  macroporeBase: Array<{
+    x: number;
+    normY: number;
+    z: number;
+    rotX: number;
+    rotZ: number;
+    len: number;
+    rad: number;
+  }>;
+  litterMesh: THREE.InstancedMesh;
+  litterBase: Array<{
+    x: number;
+    normY: number;
+    z: number;
+    rotY: number;
+    rotZ: number;
+    sx: number;
+    sy: number;
+    sz: number;
+  }>;
+  saltCrustMesh: THREE.InstancedMesh;
+  saltCrustMat: THREE.MeshStandardMaterial;
+  disposables: Array<{ dispose: () => void }>;
+}
+
+/**
+ * Builds instanced subsurface soil ecology & geochemistry details:
+ * 1. Earthworm burrows & macropore preferential-flow channels along cutaway faces
+ * 2. Decomposing organic humus litter twigs & root debris in O/Ap horizon
+ * 3. Crystalline mineral salt-efflorescence rings around surface drip emitters
+ */
+export function buildSoilEcologyRig(
+  slabW: number,
+  slabD: number,
+  bedXs: readonly number[],
+  plantZs: readonly number[],
+): SoilEcologyRig {
+  const group = new THREE.Group();
+  const rand = mulberry32(9917);
+  const dummy = new THREE.Object3D();
+  const color = new THREE.Color();
+
+  // 1. Earthworm burrows / macropore preferential-flow channels (48 channels)
+  const macroGeo = new THREE.CylinderGeometry(0.011, 0.008, 0.16, 7);
+  const macroporesMat = new THREE.MeshPhysicalMaterial({
+    color: 0x3b2c20,
+    emissive: 0x0284c7,
+    emissiveIntensity: 0.08,
+    roughness: 0.42,
+    metalness: 0.05,
+    transparent: true,
+    opacity: 0.72,
+  });
+  const macroCount = 48;
+  const macroporesMesh = new THREE.InstancedMesh(macroGeo, macroporesMat, macroCount);
+  macroporesMesh.frustumCulled = false;
+  macroporesMesh.renderOrder = 4;
+  const macroporeBase: SoilEcologyRig['macroporeBase'] = [];
+
+  for (let i = 0; i < macroCount; i++) {
+    const onFront = i % 3 !== 0;
+    const x = onFront
+      ? (rand() - 0.5) * (slabW - 0.25)
+      : (rand() > 0.5 ? 1 : -1) * (slabW * 0.5 - 0.008);
+    const z = onFront
+      ? (rand() > 0.5 ? 1 : -1) * (slabD * 0.5 - 0.008)
+      : (rand() - 0.5) * (slabD - 0.25);
+    const normY = 0.14 + rand() * 0.64;
+    const rotX = (rand() - 0.5) * 0.45;
+    const rotZ = (rand() - 0.5) * 0.48;
+    const len = 0.65 + rand() * 1.15;
+    const rad = 0.75 + rand() * 0.7;
+    macroporeBase.push({ x, normY, z, rotX, rotZ, len, rad });
+    dummy.position.set(x, -normY * 0.5, z);
+    dummy.rotation.set(rotX, 0, rotZ);
+    dummy.scale.set(rad, len, rad);
+    dummy.updateMatrix();
+    macroporesMesh.setMatrixAt(i, dummy.matrix);
+    color.setHSL(0.08, 0.28, 0.2 + rand() * 0.12);
+    macroporesMesh.setColorAt(i, color);
+  }
+  macroporesMesh.instanceMatrix.needsUpdate = true;
+  if (macroporesMesh.instanceColor) macroporesMesh.instanceColor.needsUpdate = true;
+  macroporesMesh.computeBoundingSphere();
+
+  // 2. Organic humus litter twigs & compost flecks in O/Ap horizon (96 flecks)
+  const litterGeo = new THREE.BoxGeometry(0.042, 0.009, 0.012);
+  const litterMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.92,
+    metalness: 0.02,
+  });
+  const litterCount = 96;
+  const litterMesh = new THREE.InstancedMesh(litterGeo, litterMat, litterCount);
+  litterMesh.frustumCulled = false;
+  litterMesh.renderOrder = 4;
+  const litterBase: SoilEcologyRig['litterBase'] = [];
+
+  for (let i = 0; i < litterCount; i++) {
+    const onFront = i % 3 !== 0;
+    const x = onFront
+      ? (rand() - 0.5) * (slabW - 0.18)
+      : (rand() > 0.5 ? 1 : -1) * (slabW * 0.5 - 0.008);
+    const z = onFront
+      ? (rand() > 0.5 ? 1 : -1) * (slabD * 0.5 - 0.008)
+      : (rand() - 0.5) * (slabD - 0.18);
+    const normY = 0.02 + rand() * 0.18;
+    const rotY = rand() * Math.PI * 2;
+    const rotZ = (rand() - 0.5) * 0.55;
+    const sx = 0.65 + rand() * 1.1;
+    const sy = 0.7 + rand() * 0.7;
+    const sz = 0.7 + rand() * 0.9;
+    litterBase.push({ x, normY, z, rotY, rotZ, sx, sy, sz });
+    dummy.position.set(x, -normY * 0.5, z);
+    dummy.rotation.set(0, rotY, rotZ);
+    dummy.scale.set(sx, sy, sz);
+    dummy.updateMatrix();
+    litterMesh.setMatrixAt(i, dummy.matrix);
+    color.setHSL(0.08 + rand() * 0.04, 0.34, 0.24 + rand() * 0.18);
+    litterMesh.setColorAt(i, color);
+  }
+  litterMesh.instanceMatrix.needsUpdate = true;
+  if (litterMesh.instanceColor) litterMesh.instanceColor.needsUpdate = true;
+  litterMesh.computeBoundingSphere();
+
+  // 3. Crystalline white surface salt-efflorescence rings around each emitter (bedXs x plantZs)
+  const saltGeo = new THREE.RingGeometry(0.055, 0.16, 18);
+  saltGeo.rotateX(-Math.PI / 2);
+  const saltCrustMat = new THREE.MeshStandardMaterial({
+    color: 0xf1f5f9,
+    emissive: 0xcbd5e1,
+    emissiveIntensity: 0.12,
+    roughness: 0.88,
+    metalness: 0.04,
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false,
+  });
+  const saltCount = bedXs.length * plantZs.length;
+  const saltCrustMesh = new THREE.InstancedMesh(saltGeo, saltCrustMat, saltCount);
+  saltCrustMesh.frustumCulled = false;
+  saltCrustMesh.renderOrder = 4;
+  let sIdx = 0;
+  bedXs.forEach((bx) => {
+    plantZs.forEach((pz) => {
+      dummy.position.set(bx, 0.088, pz);
+      dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+      const sc = 0.85 + rand() * 0.35;
+      dummy.scale.set(sc, 1, sc * (0.9 + rand() * 0.2));
+      dummy.updateMatrix();
+      saltCrustMesh.setMatrixAt(sIdx++, dummy.matrix);
+    });
+  });
+  saltCrustMesh.instanceMatrix.needsUpdate = true;
+  saltCrustMesh.computeBoundingSphere();
+  saltCrustMesh.visible = false;
+
+  group.add(macroporesMesh, litterMesh, saltCrustMesh);
+
+  return {
+    group,
+    macroporesMesh,
+    macroporesMat,
+    macroporeBase,
+    litterMesh,
+    litterBase,
+    saltCrustMesh,
+    saltCrustMat,
+    disposables: [macroGeo, macroporesMat, litterGeo, litterMat, saltGeo, saltCrustMat],
+  };
+}
+

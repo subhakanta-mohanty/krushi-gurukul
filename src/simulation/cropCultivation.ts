@@ -7,6 +7,15 @@ import {
   SimulationState,
   WeatherId,
 } from '../types/classroom';
+import {
+  barometricPressureFromElevationKpa,
+  computeSolarEphemeris,
+  getDayOfYear,
+  LiveWeatherSnapshot,
+  REAL_WORLD_STATIONS,
+  sampleLiveWeatherAtHour,
+} from './realWorldWeather';
+import { computeFvcbPhotosynthesis, computePsychrometrics } from './scientificPhysics';
 
 export interface CropCultivationCalendar {
   modelId: FarmModelId;
@@ -327,12 +336,6 @@ function saturationVaporPressureKpa(tempC: number): number {
   return 0.6108 * Math.exp((17.27 * tempC) / (tempC + 237.3));
 }
 
-function dewPointFromVaporPressure(eaKpa: number): number {
-  const safeEa = Math.max(0.25, eaKpa);
-  const ln = Math.log(safeEa / 0.6108);
-  return Number(((237.3 * ln) / (17.27 - ln)).toFixed(1));
-}
-
 const SEASON_PARAMS = {
   spring: { declinationDeg: 0, baseTempC: 23.8, ampTempC: 6.4, ambientDewC: 15.2, peakIrradiance: 760 },
   summer: { declinationDeg: 21.5, baseTempC: 27.5, ampTempC: 7.2, ambientDewC: 18.0, peakIrradiance: 850 },
@@ -457,7 +460,9 @@ export function computePolyhouseClimate(
   simHours = 0,
   prevTempC?: number,
   dtHr?: number,
+  liveWeather?: LiveWeatherSnapshot | null,
 ): PolyhouseClimateState {
+  const isLive = Boolean(state.useLiveWeather && liveWeather);
   const rawHour =
     state.climateMode === 'midday'
       ? 13.0
@@ -469,56 +474,93 @@ export function computePolyhouseClimate(
   const season = SEASON_PARAMS[state.seasonId ?? 'summer'];
   const weather = WEATHER_PARAMS[state.weatherId ?? 'clear'];
   const profile = CLIMATE_PROFILES[state.climateProfileId ?? 'balanced'];
-  const latRad = (22.5 * Math.PI) / 180; // Agricultural subtropical belt (~22.5°N)
-  const decRad = (season.declinationDeg * Math.PI) / 180;
+
+  const fallbackStation =
+    REAL_WORLD_STATIONS.find((s) => s.id === state.stationId) ?? REAL_WORLD_STATIONS[0];
+  const latDeg = isLive
+    ? liveWeather!.latitude
+    : (state.latitude ?? fallbackStation.latitude);
+  const elevationM = isLive
+    ? liveWeather!.elevationM
+    : (state.elevationM ?? fallbackStation.elevationM);
+  const pressureKpa = isLive
+    ? liveWeather!.pressureKpa
+    : barometricPressureFromElevationKpa(elevationM);
+  const stationName = isLive ? liveWeather!.stationName : fallbackStation.name;
+
+  // Astronomical Day-of-Year: exact today in Live mode, or seasonal solstice/equinox DOY in Lab mode
+  const doy = isLive
+    ? getDayOfYear()
+    : state.seasonId === 'summer'
+      ? 172
+      : state.seasonId === 'winter'
+        ? 355
+        : 80;
+
+  const ephemeris = computeSolarEphemeris(latDeg, doy, solarHour, elevationM);
+  const solarElevationDeg = ephemeris.solarElevationDeg;
 
   const evalSolarAt = (hr: number) => {
-    const ha = ((hr - 12) * 15 * Math.PI) / 180;
-    const sinE = Math.max(
-      -1,
-      Math.min(
-        1,
-        Math.sin(latRad) * Math.sin(decRad) +
-          Math.cos(latRad) * Math.cos(decRad) * Math.cos(ha),
-      ),
-    );
-    const elevDeg = (Math.asin(sinE) * 180) / Math.PI;
-    const dFac = Math.max(0, sinE);
-    const baseWm2 = season.peakIrradiance * Math.pow(dFac, 1.08);
-    return { elevDeg, baseWm2 };
+    const ep = computeSolarEphemeris(latDeg, doy, hr, elevationM);
+    return { elevDeg: ep.solarElevationDeg, baseWm2: ep.clearSkyGhiWm2 };
   };
 
-  const nowSolar = evalSolarAt(solarHour);
-  const solarElevationDeg = Number(nowSolar.elevDeg.toFixed(1));
-  // Subtle passing cloud undulation when cloudy or rainy
-  const cloudRipple =
-    state.weatherId === 'cloudy'
-      ? 0.88 + Math.sin(simHours * 2.1 + solarHour * 1.3) * 0.12
-      : state.weatherId === 'rain'
-        ? 0.92 + Math.cos(simHours * 2.7) * 0.08
-        : 1.0;
-  const solarWm2 = Math.round(nowSolar.baseWm2 * weather.sunMult * cloudRipple);
-  const outsidePar = Math.round(solarWm2 * 1.94);
+  let solarWm2 = 0;
+  let outsideTempC = 24;
+  let outsideRhPct = 55;
+  let windMs = 2.2;
+  let rainMmHr = 0;
+  let cloudCoverPct = 15;
 
-  // Outdoor air temperature lags peak solar radiation (~14:30 peak, ~02:30 trough)
-  const thermalWave = Math.cos(((solarHour - 14.5) / 12) * Math.PI);
-  const outsideTempC = Number(
-    (season.baseTempC + weather.outTempDelta + season.ampTempC * thermalWave).toFixed(1),
-  );
-  const esOut = saturationVaporPressureKpa(outsideTempC);
-  const eaOutBase = saturationVaporPressureKpa(season.ambientDewC);
-  const baseRhOut = (eaOutBase / esOut) * 100;
-  const outsideRhPct = Math.round(Math.max(20, Math.min(96, baseRhOut + weather.rhDelta)));
-  const eaOut = (esOut * outsideRhPct) / 100;
+  if (isLive && liveWeather) {
+    const sampled = sampleLiveWeatherAtHour(liveWeather, solarHour);
+    solarWm2 = sampled.solarWm2;
+    outsideTempC = sampled.tempC;
+    outsideRhPct = sampled.rhPct;
+    windMs = sampled.windMs;
+    rainMmHr = sampled.rainMmHr;
+    cloudCoverPct = sampled.cloudCoverPct;
+  } else {
+    // Subtle passing cloud undulation when cloudy or rainy
+    const cloudRipple =
+      state.weatherId === 'cloudy'
+        ? 0.88 + Math.sin(simHours * 2.1 + solarHour * 1.3) * 0.12
+        : state.weatherId === 'rain'
+          ? 0.92 + Math.cos(simHours * 2.7) * 0.08
+          : 1.0;
+    solarWm2 = Math.round(ephemeris.clearSkyGhiWm2 * weather.sunMult * cloudRipple);
 
-  // Dynamic wind gust variation around weather preset speed
-  const windMs = Number(
-    Math.max(0.4, weather.windMs + Math.sin(simHours * 3.4 + solarHour) * 0.55).toFixed(1),
-  );
-  const rainMmHr = weather.rainMmHr;
-  const cloudCoverPct = Math.round(
-    Math.max(5, Math.min(100, weather.cloudCoverPct + Math.sin(simHours * 1.7) * 5)),
-  );
+    // Outdoor air temperature lags peak solar radiation (~14:30 peak, ~02:30 trough)
+    // Latitude-aware baseline adjustment relative to subtropical 20°N reference
+    const latTempAdj = -Math.max(0, Math.abs(latDeg) - 20) * 0.34;
+    const elevTempAdj = -Math.max(0, elevationM - 300) * 0.0065; // Environmental lapse rate 6.5°C/km
+    const thermalWave = Math.cos(((solarHour - 14.5) / 12) * Math.PI);
+    outsideTempC = Number(
+      (
+        season.baseTempC +
+        latTempAdj +
+        elevTempAdj +
+        weather.outTempDelta +
+        season.ampTempC * thermalWave
+      ).toFixed(1),
+    );
+    const esOut = saturationVaporPressureKpa(outsideTempC);
+    const eaOutBase = saturationVaporPressureKpa(season.ambientDewC + latTempAdj * 0.65);
+    const baseRhOut = (eaOutBase / esOut) * 100;
+    outsideRhPct = Math.round(Math.max(18, Math.min(96, baseRhOut + weather.rhDelta)));
+
+    windMs = Number(
+      Math.max(0.4, weather.windMs + Math.sin(simHours * 3.4 + solarHour) * 0.55).toFixed(1),
+    );
+    rainMmHr = weather.rainMmHr;
+    cloudCoverPct = Math.round(
+      Math.max(5, Math.min(100, weather.cloudCoverPct + Math.sin(simHours * 1.7) * 5)),
+    );
+  }
+
+  const outsidePar = Math.round(solarWm2 * 2.04); // 45% PAR fraction * 4.57 µmol/J ≈ 2.04 µmol/W
+  const outPsych = computePsychrometrics(outsideTempC, outsideRhPct, pressureKpa);
+  const eaOut = outPsych.eaKpa;
 
   const isOpenField = state.modelId === 'open-furrow';
   const isNightScreenWindow = solarElevationDeg <= 2.0;
@@ -626,9 +668,8 @@ export function computePolyhouseClimate(
     // Wind convective cooling across the polyfilm cladding
     eqTempC -= Math.max(0, windMs - 2.2) * (ventOpen ? 0.24 : 0.12);
 
-    // Wet-bulb lower bound prevents unphysical cooling below evaporative equilibrium
-    const approxWetBulbC = outsideTempC - (100 - outsideRhPct) * 0.135;
-    eqTempC = Math.max(approxWetBulbC + 0.9, eqTempC);
+    // Wet-bulb lower bound using exact Stull psychrometric wet-bulb temperature
+    eqTempC = Math.max(outPsych.wetBulbC + 0.9, eqTempC);
   }
 
   let tempC = eqTempC;
@@ -670,8 +711,9 @@ export function computePolyhouseClimate(
   const esIn = saturationVaporPressureKpa(tempC);
   const clampedEa = Math.min(esIn * 0.94, Math.max(esIn * 0.25, eaIn));
   const rhPct = Math.round((clampedEa / esIn) * 100);
-  const vpdKpa = Number(Math.max(0.08, esIn - clampedEa).toFixed(2));
-  const dewPointC = dewPointFromVaporPressure(clampedEa);
+  const inPsych = computePsychrometrics(tempC, rhPct, pressureKpa);
+  const vpdKpa = inPsych.vpdKpa;
+  const dewPointC = inPsych.dewPointC;
 
   // Indoor CO2 mass balance (photosynthetic drawdown vs night respiration + active CO2 enrichment dosing)
   const uptake = (parUmol / 1100) * lai * 24;
@@ -734,6 +776,14 @@ export function computePolyhouseClimate(
     dliMolSqM,
     padSideTempC,
     fanSideTempC,
+    pressureKpa: inPsych.pressureKpa,
+    wetBulbC: inPsych.wetBulbC,
+    enthalpyKjKg: inPsych.enthalpyKjKg,
+    humidityRatioGKg: inPsych.humidityRatioGKg,
+    solarAzimuthDeg: ephemeris.solarAzimuthDeg,
+    airMass: ephemeris.airMass,
+    isLiveWeather: isLive,
+    stationName,
   };
 }
 
@@ -749,6 +799,9 @@ export function parseStageTargetPh(targetPh: string): { min: number; max: number
   };
 }
 
+/**
+ * Delegates directly to the mechanistic Farquhar–von Caemmerer–Berry (1980) + Medlyn (2011) C3 engine.
+ */
 export function computePhotosynthesisUmol(
   modelId: FarmModelId,
   parUmol: number,
@@ -758,21 +811,14 @@ export function computePhotosynthesisUmol(
   lai: number,
   stressFactor: number,
 ): number {
-  if (parUmol < 12) {
-    // Dark mitochondrial respiration
-    return Number((-1.1 - lai * 0.25).toFixed(1));
-  }
-  const parSaturation = parUmol / (parUmol + 420);
-  const co2Factor = (co2Ppm - 50) / (co2Ppm + 260);
-  const optTemp = modelId === 'hydroponic-nft' ? 20.5 : 24.5;
-  const tempDiff = tempC - optTemp;
-  const thermalFactor = Math.max(0.28, Math.exp(-(tempDiff * tempDiff) / 155));
-  const vpdClosure = vpdKpa > 1.35 ? Math.max(0.45, 1 - (vpdKpa - 1.35) * 0.38) : 1.0;
-  const canopyIntercept = 1 - Math.exp(-0.62 * Math.max(0.3, lai));
-  const aMax = modelId === 'hydroponic-nft' ? 24.0 : 32.0;
-
-  const netAssimilation =
-    aMax * parSaturation * co2Factor * thermalFactor * vpdClosure * canopyIntercept * stressFactor -
-    1.15;
-  return Number(Math.max(-1.8, netAssimilation).toFixed(1));
+  const res = computeFvcbPhotosynthesis({
+    modelId,
+    parUmol,
+    co2Ppm,
+    leafTempC: tempC,
+    vpdKpa,
+    lai,
+    waterStressFactor: stressFactor,
+  });
+  return res.canopyAnUmol;
 }

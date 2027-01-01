@@ -146,12 +146,12 @@
   cursor: grabbing;
 }
 
-/* Custom thin dark scrollbar for Q&A feed */
+/* Custom thin dark scrollbar for Q&A feed & panels */
 .agri-scroll::-webkit-scrollbar {
   width: 6px;
 }
 .agri-scroll::-webkit-scrollbar-track {
-  background: #18201B;
+  background: #141c17;
 }
 .agri-scroll::-webkit-scrollbar-thumb {
   background: #33443A;
@@ -161,14 +161,173 @@
   background: #6E8A7B;
 }
 
+.agri-scroll-x::-webkit-scrollbar {
+  height: 4px;
+}
+.agri-scroll-x::-webkit-scrollbar-track {
+  background: transparent;
+}
+.agri-scroll-x::-webkit-scrollbar-thumb {
+  background: #2f4137;
+  border-radius: 2px;
+}
+.agri-scroll-x::-webkit-scrollbar-thumb:hover {
+  background: #527060;
+}
+
+/* Precision Agronomy Instrument UI primitives */
+@layer components {
+  .ui-segment {
+    background-color: #101713;
+    border: 1px solid #2b3c33;
+    border-radius: 0.5rem;
+    padding: 3px;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.5);
+  }
+
+  .ui-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    border-radius: 0.375rem;
+    font-family: var(--font-label);
+    white-space: nowrap;
+    flex-shrink: 0;
+    cursor: pointer;
+    user-select: none;
+    transition:
+      background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .ui-btn:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  .ui-btn:focus-visible {
+    outline: 2px solid var(--color-light-primary);
+    outline-offset: 2px;
+  }
+
+  .ui-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .ui-btn-primary {
+    background: linear-gradient(180deg, #6ef2dc 0%, #3dd4bc 100%);
+    color: #061c17;
+    border: 1px solid rgba(132, 248, 229, 0.65);
+    box-shadow:
+      0 1px 8px rgba(94, 234, 212, 0.22),
+      inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  }
+
+  .ui-btn-primary:hover:not(:disabled) {
+    background: linear-gradient(180deg, #83f6e3 0%, #4de0c8 100%);
+    box-shadow:
+      0 2px 10px rgba(94, 234, 212, 0.3),
+      inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  }
+
+  .ui-btn-amber {
+    background: linear-gradient(180deg, #fdaa63 0%, #f17c1f 100%);
+    color: #1c0f06;
+    border: 1px solid rgba(253, 186, 116, 0.65);
+    box-shadow:
+      0 1px 8px rgba(251, 146, 60, 0.22),
+      inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  }
+
+  .ui-btn-amber:hover:not(:disabled) {
+    background: linear-gradient(180deg, #feb97d 0%, #f68a32 100%);
+  }
+
+  .ui-btn-sky {
+    background: linear-gradient(180deg, #5ccffa 0%, #28a6e2 100%);
+    color: #051824;
+    border: 1px solid rgba(125, 211, 252, 0.65);
+    box-shadow:
+      0 1px 8px rgba(56, 189, 248, 0.22),
+      inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  }
+
+  .ui-btn-sky:hover:not(:disabled) {
+    background: linear-gradient(180deg, #75d8fc 0%, #3bb3ec 100%);
+  }
+
+  .ui-btn-danger {
+    background: linear-gradient(180deg, #eb6e5c 0%, #d44735 100%);
+    color: #1a0907;
+    border: 1px solid rgba(248, 138, 122, 0.65);
+    box-shadow:
+      0 1px 8px rgba(224, 90, 71, 0.24),
+      inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  }
+
+  .ui-btn-surface {
+    background: linear-gradient(180deg, #212e27 0%, #1a241f 100%);
+    color: var(--color-light-on-surface);
+    border: 1px solid #35493e;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.05),
+      0 1px 2px rgba(0, 0, 0, 0.26);
+  }
+
+  .ui-btn-surface:hover:not(:disabled) {
+    background: linear-gradient(180deg, #28372f 0%, #202d26 100%);
+    border-color: #4f6d5d;
+  }
+
+  .ui-btn-subtle {
+    background-color: #1a332a;
+    color: var(--color-light-primary);
+    border: 1px solid rgba(94, 234, 212, 0.48);
+    box-shadow: inset 0 1px 0 rgba(94, 234, 212, 0.14);
+  }
+
+  .ui-btn-subtle:hover:not(:disabled) {
+    background-color: #203e33;
+    border-color: rgba(94, 234, 212, 0.65);
+  }
+
+  .ui-btn-subtle-amber {
+    background-color: #302115;
+    color: var(--color-light-secondary);
+    border: 1px solid rgba(251, 146, 60, 0.48);
+    box-shadow: inset 0 1px 0 rgba(251, 146, 60, 0.14);
+  }
+
+  .ui-btn-subtle-amber:hover:not(:disabled) {
+    background-color: #3c2919;
+    border-color: rgba(251, 146, 60, 0.65);
+  }
+
+  .ui-btn-ghost {
+    background-color: transparent;
+    color: var(--color-light-on-surface-variant);
+    border: 1px solid transparent;
+  }
+
+  .ui-btn-ghost:hover:not(:disabled) {
+    color: var(--color-light-on-surface);
+    background-color: rgba(255, 255, 255, 0.055);
+  }
+}
+
 /* Precision Night Agronomy range sliders */
 input[type='range'].agri-slider {
   -webkit-appearance: none;
   appearance: none;
   height: 6px;
   border-radius: 3px;
-  background: #26322B;
+  background: #1a241f;
   border: 1px solid #33443A;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
   outline: none;
 }
 
@@ -177,16 +336,18 @@ input[type='range'].agri-slider::-webkit-slider-thumb {
   appearance: none;
   width: 14px;
   height: 14px;
-  border-radius: 2px;
+  border-radius: 3px;
   background: #5EEAD4;
   border: 1.5px solid #0A1F1B;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
   cursor: pointer;
-  transition: transform 120ms cubic-bezier(0.22, 1, 0.36, 1), background-color 120ms ease-out;
+  transition: transform 120ms cubic-bezier(0.22, 1, 0.36, 1), background-color 120ms ease-out, box-shadow 120ms ease-out;
 }
 
 input[type='range'].agri-slider::-webkit-slider-thumb:hover {
   transform: scale(1.12);
   background: #99F6E4;
+  box-shadow: 0 0 8px rgba(94, 234, 212, 0.35);
 }
 
 input[type='range'].agri-slider:focus-visible::-webkit-slider-thumb {
@@ -197,9 +358,10 @@ input[type='range'].agri-slider:focus-visible::-webkit-slider-thumb {
 input[type='range'].agri-slider::-moz-range-thumb {
   width: 14px;
   height: 14px;
-  border-radius: 2px;
+  border-radius: 3px;
   background: #5EEAD4;
   border: 1.5px solid #0A1F1B;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
   cursor: pointer;
 }
 
@@ -210,6 +372,7 @@ input[type='range'].agri-slider-amber::-webkit-slider-thumb {
 
 input[type='range'].agri-slider-amber::-webkit-slider-thumb:hover {
   background: #FDBA74;
+  box-shadow: 0 0 8px rgba(251, 146, 60, 0.35);
 }
 
 input[type='range'].agri-slider-amber:focus-visible::-webkit-slider-thumb {

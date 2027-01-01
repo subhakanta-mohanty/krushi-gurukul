@@ -22,6 +22,8 @@ import {
 } from '../simulation/cropCultivation';
 import { ScientificOverlayOptions } from '../simulation/advancedAgronomy';
 import { WarehouseState } from '../simulation/postHarvestPhysics';
+import { BiocontrolState, CameraBookmark } from '../simulation/farmSystemsSuite';
+import { MicroscopeSpecimenId } from './Microscope3DModal';
 
 interface ClassroomViewportProps {
   simState: SimulationState;
@@ -57,10 +59,19 @@ interface ClassroomViewportProps {
   caretakerState?: CaretakerState;
   onCaretakerPhase?: (phase: 'idle' | 'walking' | 'working', progress: number) => void;
   onCaretakerTaskComplete?: (taskId: Exclude<CaretakerTaskId, 'idle'>) => void;
+  onCaretakerManualMove?: () => void;
   onCaretakerFollowToggle?: (next?: boolean) => void;
   cameraFocusRequest?: { preset: CameraPreset; seq: number } | null;
   onSensorChange?: (sensor: SensorNodeTelemetry | null) => void;
   onPlantChange?: (plant: PlantTelemetry | null) => void;
+  biocontrol?: BiocontrolState;
+  projectorMode?: boolean;
+  onToggleProjectorMode?: () => void;
+  onOpenMicroscope?: (specimen?: MicroscopeSpecimenId) => void;
+  onExportCsvReport?: () => void;
+  cameraBookmarks?: CameraBookmark[];
+  onSaveBookmark?: (bookmark: CameraBookmark) => void;
+  onDeleteBookmark?: (id: string) => void;
 }
 
 const MODE_OPTIONS: Array<{ id: ViewMode; label: string; keyHint: string }> = [
@@ -69,14 +80,23 @@ const MODE_OPTIONS: Array<{ id: ViewMode; label: string; keyHint: string }> = [
   { id: 'moisture', label: 'Moisture Map', keyHint: '3' },
 ];
 
-const CAMERA_PRESETS: Array<{ id: CameraPreset; label: string }> = [
-  { id: 'isometric', label: 'Iso' },
+const PRIMARY_CAMERA_PRESETS: Array<{ id: CameraPreset; label: string }> = [
+  { id: 'isometric', label: 'Farm' },
+  { id: 'photosynthesis', label: 'Photosynthesis' },
+  { id: 'panorama', label: 'Panorama' },
   { id: 'interior', label: 'Inside' },
-  { id: 'weather', label: 'Weather' },
+  { id: 'walkthrough', label: 'Walk' },
+  { id: 'sky-sun', label: 'Sky & Sun' },
   { id: 'warehouse', label: 'Warehouse' },
-  { id: 'warehouse-inside', label: 'Cold Room' },
-  { id: 'profile', label: 'Side' },
-  { id: 'topdown', label: 'Top' },
+];
+
+const EXTRA_CAMERA_PRESETS: Array<{ id: CameraPreset; label: string; hint: string }> = [
+  { id: 'crop-macro', label: 'Crop Macro', hint: 'Close-up of canopy & fruit clusters' },
+  { id: 'warehouse-inside', label: 'Cold Room', hint: 'Inside FPO cold-storage chamber' },
+  { id: 'utility', label: 'Exhaust & Utility', hint: 'Rear exhaust fans, cistern & manifold' },
+  { id: 'weather', label: 'Weather Station', hint: 'Outdoor anemometer & solar pyranometer' },
+  { id: 'profile', label: 'Side Profile', hint: 'Level side view for soil cutaway' },
+  { id: 'topdown', label: 'Top-Down', hint: 'Overhead plan layout of beds & aisles' },
 ];
 
 const CLIMATE_OPTIONS: Array<{ id: ClimateMode; label: string }> = [
@@ -124,10 +144,19 @@ export function ClassroomViewport({
   caretakerState,
   onCaretakerPhase,
   onCaretakerTaskComplete,
+  onCaretakerManualMove,
   onCaretakerFollowToggle,
   cameraFocusRequest,
   onSensorChange,
   onPlantChange,
+  biocontrol,
+  projectorMode = false,
+  onToggleProjectorMode,
+  onOpenMicroscope,
+  onExportCsvReport,
+  cameraBookmarks = [],
+  onSaveBookmark,
+  onDeleteBookmark,
 }: ClassroomViewportProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<AgriSceneManager | null>(null);
@@ -139,10 +168,31 @@ export function ClassroomViewport({
   const [selectedSensor, setSelectedSensor] = useState<SensorNodeTelemetry | null>(null);
   const [selectedPlant, setSelectedPlant] = useState<PlantTelemetry | null>(null);
   const [activeCamPreset, setActiveCamPreset] = useState<CameraPreset | null>('isometric');
+  const [navMode, setNavMode] = useState<'orbit' | 'pan'>('orbit');
+  const [moreViewsOpen, setMoreViewsOpen] = useState(false);
+  const moreViewsRef = useRef<HTMLDivElement | null>(null);
+  const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const bookmarksRef = useRef<HTMLDivElement | null>(null);
+  const [pinnedGaugeBar, setPinnedGaugeBar] = useState(true);
+  const [showSolarArc, setShowSolarArc] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [audioEnabled, setAudioEnabled] = useState(false);
   const [showClimateDrawer, setShowClimateDrawer] = useState(false);
   const [webglError, setWebglError] = useState(false);
+
+  useEffect(() => {
+    if (!moreViewsOpen && !bookmarksOpen) return;
+    const onOutsideClick = (e: MouseEvent) => {
+      if (moreViewsRef.current && !moreViewsRef.current.contains(e.target as Node)) {
+        setMoreViewsOpen(false);
+      }
+      if (bookmarksRef.current && !bookmarksRef.current.contains(e.target as Node)) {
+        setBookmarksOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onOutsideClick);
+    return () => window.removeEventListener('mousedown', onOutsideClick);
+  }, [moreViewsOpen, bookmarksOpen]);
 
   // Mount Three.js scene once and preserve across tab switches
   useEffect(() => {
@@ -154,6 +204,9 @@ export function ClassroomViewport({
       manager = new AgriSceneManager(el, simState, physics, {
         onUserOrbitStart: () => {
           setActiveCamPreset(null);
+        },
+        onWalkthroughExit: () => {
+          setActiveCamPreset((prev) => (prev === 'walkthrough' ? null : prev));
         },
         onSensorSelect: (sensor) => {
           setSelectedSensor(sensor);
@@ -198,13 +251,16 @@ export function ClassroomViewport({
 
   const onCaretakerPhaseRef = useRef(onCaretakerPhase);
   const onCaretakerTaskCompleteRef = useRef(onCaretakerTaskComplete);
+  const onCaretakerManualMoveRef = useRef(onCaretakerManualMove);
   onCaretakerPhaseRef.current = onCaretakerPhase;
   onCaretakerTaskCompleteRef.current = onCaretakerTaskComplete;
+  onCaretakerManualMoveRef.current = onCaretakerManualMove;
 
   useEffect(() => {
     sceneRef.current?.setCaretakerCallbacks({
       onPhaseChange: (phase, progress) => onCaretakerPhaseRef.current?.(phase, progress),
       onTaskComplete: (taskId) => onCaretakerTaskCompleteRef.current?.(taskId),
+      onManualMove: () => onCaretakerManualMoveRef.current?.(),
     });
   }, []);
 
@@ -214,9 +270,17 @@ export function ClassroomViewport({
         caretakerState.mode,
         caretakerState.activeTaskId,
         caretakerState.followCamera,
+        caretakerState.manualCommandSeq,
+        caretakerState.doorMode,
       );
     }
   }, [caretakerState]);
+
+  useEffect(() => {
+    if (biocontrol) {
+      sceneRef.current?.setBiocontrolState(biocontrol);
+    }
+  }, [biocontrol]);
 
   useEffect(() => {
     if (cameraFocusRequest) {
@@ -225,14 +289,14 @@ export function ClassroomViewport({
     }
   }, [cameraFocusRequest]);
 
-  // Refresh renderer size when returning to the 3D Lab tab or toggling Expanded / Drawer layout
+  // Refresh renderer size when returning to the 3D Lab tab or toggling Expanded / Projector layout
   useEffect(() => {
     if (isVisible) {
       window.requestAnimationFrame(() => {
         sceneRef.current?.refreshLayout();
       });
     }
-  }, [isVisible, isExpanded, showExpandedDrawer]);
+  }, [isVisible, isExpanded, showExpandedDrawer, projectorMode]);
 
   // Clear stale 3D sensor/plant selections when switching farm setups or resetting the lab
   useEffect(() => {
@@ -291,12 +355,23 @@ export function ClassroomViewport({
   const handlePresetClick = (preset: CameraPreset) => {
     if (caretakerState?.followCamera) onCaretakerFollowToggle?.(false);
     setActiveCamPreset(preset);
+    setMoreViewsOpen(false);
     sceneRef.current?.setCameraPreset(preset);
+  };
+
+  const handleNavModeChange = (mode: 'orbit' | 'pan') => {
+    if (activeCamPreset === 'walkthrough') {
+      sceneRef.current?.exitWalkthrough(true);
+    }
+    setNavMode(mode);
+    sceneRef.current?.setNavMode(mode);
   };
 
   const handleReset = () => {
     if (caretakerState?.followCamera) onCaretakerFollowToggle?.(false);
     setActiveCamPreset('isometric');
+    setNavMode('orbit');
+    sceneRef.current?.setNavMode('orbit');
     sceneRef.current?.resetCamera();
   };
 
@@ -325,6 +400,12 @@ export function ClassroomViewport({
     const next = !audioEnabled;
     const active = sceneRef.current?.setAudioEnabled(next) ?? next;
     setAudioEnabled(active);
+  };
+
+  const handleToggleSolarArc = () => {
+    const next = !showSolarArc;
+    setShowSolarArc(next);
+    sceneRef.current?.setShowSolarArc(next);
   };
 
   const isNft = simState.modelId === 'hydroponic-nft';
@@ -404,6 +485,16 @@ export function ClassroomViewport({
                 {spec.id}
               </button>
             ))}
+            {onOpenMicroscope && (
+              <button
+                type="button"
+                onClick={() => onOpenMicroscope('root-hair')}
+                title="Inspect root-hair & soil pore-space in 3D Microscope"
+                className="px-2 py-1 rounded-sm bg-light-primary/15 text-light-primary hover:bg-light-primary/25 font-mono text-mono-sm cursor-pointer shrink-0"
+              >
+                200× Root
+              </button>
+            )}
           </div>
         </>
       );
@@ -486,7 +577,18 @@ export function ClassroomViewport({
 
           <div className="flex items-center justify-between pt-2 border-t border-light-outline-variant font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
             <span>{selectedPlant.stageLabel}</span>
-            <span className="text-light-primary">{selectedPlant.turgorStatus}</span>
+            <div className="flex items-center gap-2">
+              {onOpenMicroscope && (
+                <button
+                  type="button"
+                  onClick={() => onOpenMicroscope('stomata')}
+                  className="text-light-primary hover:underline cursor-pointer"
+                >
+                  3D Microscope
+                </button>
+              )}
+              <span className="text-light-primary">{selectedPlant.turgorStatus}</span>
+            </div>
           </div>
         </>
       );
@@ -500,9 +602,7 @@ export function ClassroomViewport({
   return (
     <article
       id="classroom-viewport"
-      className={`${
-        isExpanded ? 'lg:col-span-12' : 'lg:col-span-8 xl:col-span-9'
-      } flex flex-col gap-2.5 p-3.5 rounded bg-light-surface-container-lowest border border-light-outline-variant`}
+      className="min-w-0 flex flex-col gap-2 p-2.5 sm:p-3 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/90 shadow-lg"
     >
       {/* Top Viewport Action Toolbar */}
       <header className="flex flex-wrap items-center justify-between gap-2">
@@ -511,13 +611,11 @@ export function ClassroomViewport({
             type="button"
             onClick={onTogglePlay}
             aria-label={simState.isPlaying ? 'Pause simulation' : 'Play simulation'}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-sm border font-label text-label-md transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
-              simState.isPlaying
-                ? 'bg-light-surface-variant border-light-primary text-light-primary'
-                : 'bg-light-secondary border-light-secondary text-light-on-secondary'
+            className={`ui-btn px-3 py-1.5 text-label-md ${
+              simState.isPlaying ? 'ui-btn-subtle' : 'ui-btn-amber'
             }`}
           >
-            <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
               {simState.isPlaying ? 'pause' : 'play_arrow'}
             </span>
             <span>{simState.isPlaying ? 'Pause' : 'Play'}</span>
@@ -526,7 +624,7 @@ export function ClassroomViewport({
           <div
             role="group"
             aria-label="Simulation speed"
-            className="inline-flex items-center rounded-sm bg-light-surface-container-low p-0.5 gap-0.5"
+            className="ui-segment inline-flex items-center gap-0.5"
           >
             {SPEED_OPTIONS.map((spd) => (
               <button
@@ -534,10 +632,8 @@ export function ClassroomViewport({
                 type="button"
                 aria-pressed={simState.simSpeed === spd}
                 onClick={() => onSpeedChange(spd)}
-                className={`px-2.5 py-1 rounded-sm font-mono text-mono-sm transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
-                  simState.simSpeed === spd
-                    ? 'bg-light-primary text-light-on-primary'
-                    : 'text-light-on-surface-variant hover:text-light-on-surface'
+                className={`ui-btn px-2.5 py-1 font-mono text-mono-sm ${
+                  simState.simSpeed === spd ? 'ui-btn-primary' : 'ui-btn-ghost'
                 }`}
               >
                 {spd}x
@@ -549,16 +645,17 @@ export function ClassroomViewport({
             type="button"
             aria-expanded={showClimateDrawer}
             onClick={() => setShowClimateDrawer((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-sm border font-label text-label-md transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
-              showClimateDrawer
-                ? 'bg-light-surface-variant border-light-secondary text-light-secondary'
-                : 'bg-light-surface-container-low border-light-outline-variant text-light-on-surface-variant hover:text-light-on-surface'
+            className={`ui-btn px-3 py-1.5 text-label-md tabular-nums ${
+              showClimateDrawer ? 'ui-btn-subtle-amber' : 'ui-btn-surface'
             }`}
           >
-            <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
               tune
             </span>
             <span>Time &amp; Climate</span>
+            <span className="hidden sm:inline font-mono text-mono-sm opacity-80">
+              · {formatSolarClock(physics.climate.solarHour)}
+            </span>
           </button>
         </div>
 
@@ -567,7 +664,7 @@ export function ClassroomViewport({
           <div
             role="group"
             aria-label="3D view layer"
-            className="inline-flex items-center rounded-sm bg-light-surface-container-low p-0.5 gap-0.5"
+            className="ui-segment inline-flex items-center gap-0.5"
           >
             {MODE_OPTIONS.map((opt) => {
               const active = simState.mode === opt.id;
@@ -578,10 +675,8 @@ export function ClassroomViewport({
                   aria-pressed={active}
                   title={`Switch to ${opt.label} (${opt.keyHint})`}
                   onClick={() => onModeChange(opt.id)}
-                  className={`px-3 py-1 rounded-sm font-label text-label-md transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
-                    active
-                      ? 'bg-light-primary text-light-on-primary'
-                      : 'text-light-on-surface-variant hover:text-light-on-surface'
+                  className={`ui-btn px-3 py-1 text-label-md ${
+                    active ? 'ui-btn-primary' : 'ui-btn-ghost'
                   }`}
                 >
                   {opt.label}
@@ -595,13 +690,11 @@ export function ClassroomViewport({
               type="button"
               onClick={onToggleExpandedDrawer}
               aria-expanded={showExpandedDrawer}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm border font-label text-label-sm transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
-                showExpandedDrawer
-                  ? 'bg-light-surface-variant border-light-primary text-light-primary'
-                  : 'bg-light-surface-container-low border-light-outline-variant text-light-on-surface-variant hover:text-light-on-surface'
+              className={`ui-btn px-2.5 py-1.5 text-label-sm ${
+                showExpandedDrawer ? 'ui-btn-subtle' : 'ui-btn-surface'
               }`}
             >
-              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
                 {showExpandedDrawer ? 'dock_to_right' : 'left_panel_open'}
               </span>
               <span>{showExpandedDrawer ? 'Hide Panel' : 'Show Panel'}</span>
@@ -612,25 +705,44 @@ export function ClassroomViewport({
             type="button"
             onClick={onToggleExpand}
             aria-label={isExpanded ? 'Exit full width view' : 'Expand 3D view'}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-sm border border-light-outline-variant bg-light-surface-container-low hover:border-light-primary font-label text-label-sm text-light-on-surface-variant hover:text-light-primary transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer"
+            className={`ui-btn px-2.5 py-1.5 text-label-sm ${
+              isExpanded ? 'ui-btn-subtle' : 'ui-btn-surface hover:text-light-primary'
+            }`}
           >
-            <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
               {isExpanded ? 'close_fullscreen' : 'open_in_full'}
             </span>
             <span>{isExpanded ? 'Compact' : 'Expand'}</span>
           </button>
+
+          {onToggleProjectorMode && (
+            <button
+              type="button"
+              aria-pressed={projectorMode}
+              onClick={onToggleProjectorMode}
+              title="Classroom Projector Mode: hides sidebars for full-screen lectures"
+              className={`ui-btn px-2.5 py-1.5 text-label-sm ${
+                projectorMode ? 'ui-btn-primary' : 'ui-btn-surface hover:text-light-primary'
+              }`}
+            >
+              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                {projectorMode ? 'fullscreen_exit' : 'cast'}
+              </span>
+              <span className="hidden sm:inline">{projectorMode ? 'Exit Projector' : 'Projector'}</span>
+            </button>
+          )}
         </div>
       </header>
 
       {/* Collapsible Climate & Growth Timeline Drawer */}
       {showClimateDrawer && (
-        <div className="flex flex-col gap-2.5 pt-2.5 pb-2 border-t border-light-outline-variant tabular-nums">
+        <div className="flex flex-col gap-2.5 pt-2.5 pb-2 border-t border-light-outline-variant/80 tabular-nums">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <div
                 role="group"
                 aria-label="Daylight cycle"
-                className="inline-flex items-center rounded-sm bg-light-surface-container-low p-0.5 gap-0.5"
+                className="ui-segment inline-flex items-center gap-0.5"
               >
                 {CLIMATE_OPTIONS.map((opt) => {
                   const active = simState.climateMode === opt.id;
@@ -640,10 +752,8 @@ export function ClassroomViewport({
                       type="button"
                       aria-pressed={active}
                       onClick={() => onClimateModeChange(opt.id)}
-                      className={`px-2 py-1 rounded-sm font-label text-label-sm transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
-                        active
-                          ? 'bg-light-secondary text-light-on-secondary'
-                          : 'text-light-on-surface-variant hover:text-light-on-surface'
+                      className={`ui-btn px-2.5 py-1 text-label-sm ${
+                        active ? 'ui-btn-amber' : 'ui-btn-ghost'
                       }`}
                     >
                       {opt.label}
@@ -655,7 +765,7 @@ export function ClassroomViewport({
               <div
                 role="group"
                 aria-label="Outdoor weather condition"
-                className="inline-flex items-center rounded-sm bg-light-surface-container-low p-0.5 gap-0.5"
+                className="ui-segment inline-flex items-center gap-0.5"
               >
                 {WEATHER_OPTIONS.map((wId) => {
                   const active = simState.weatherId === wId;
@@ -665,10 +775,8 @@ export function ClassroomViewport({
                       type="button"
                       aria-pressed={active}
                       onClick={() => onWeatherChange(wId)}
-                      className={`px-2 py-1 rounded-sm font-label text-label-sm transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
-                        active
-                          ? 'bg-light-primary text-light-on-primary'
-                          : 'text-light-on-surface-variant hover:text-light-on-surface'
+                      className={`ui-btn px-2.5 py-1 text-label-sm ${
+                        active ? 'ui-btn-primary' : 'ui-btn-ghost'
                       }`}
                     >
                       {WEATHER_PARAMS[wId].label}
@@ -683,7 +791,7 @@ export function ClassroomViewport({
                 <div
                   role="group"
                   aria-label="Climate setpoint profile"
-                  className="inline-flex items-center rounded-sm bg-light-surface-container-low p-0.5 gap-0.5"
+                  className="ui-segment inline-flex items-center gap-0.5"
                 >
                   {PROFILE_OPTIONS.map((pId) => {
                     const active = simState.climateProfileId === pId;
@@ -694,10 +802,8 @@ export function ClassroomViewport({
                         aria-pressed={active}
                         onClick={() => onClimateProfileChange(pId)}
                         title={`Auto climate setpoint: ${CLIMATE_PROFILES[pId].label} (${CLIMATE_PROFILES[pId].ventTempC}°C vent, DLI ${CLIMATE_PROFILES[pId].targetDliRange[0]}–${CLIMATE_PROFILES[pId].targetDliRange[1]})`}
-                        className={`px-2 py-1 rounded-sm font-label text-label-sm transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
-                          active
-                            ? 'bg-light-surface-variant text-light-primary'
-                            : 'text-light-on-surface-variant hover:text-light-on-surface'
+                        className={`ui-btn px-2.5 py-1 text-label-sm ${
+                          active ? 'ui-btn-subtle' : 'ui-btn-ghost'
                         }`}
                       >
                         {CLIMATE_PROFILES[pId].label}
@@ -710,21 +816,21 @@ export function ClassroomViewport({
               <button
                 type="button"
                 onClick={() => onAdvanceDays(1)}
-                className="px-2 py-1 rounded-sm bg-light-surface-container-low hover:bg-light-surface-container font-mono text-mono-sm text-light-on-surface transition-colors duration-150 ease-out whitespace-nowrap cursor-pointer"
+                className="ui-btn ui-btn-surface px-2.5 py-1 font-mono text-mono-sm"
               >
                 +1d
               </button>
               <button
                 type="button"
                 onClick={() => onAdvanceDays(5)}
-                className="px-2 py-1 rounded-sm bg-light-surface-container-low hover:bg-light-surface-container font-mono text-mono-sm text-light-on-surface transition-colors duration-150 ease-out whitespace-nowrap cursor-pointer"
+                className="ui-btn ui-btn-surface px-2.5 py-1 font-mono text-mono-sm"
               >
                 +5d
               </button>
               <button
                 type="button"
                 onClick={onOpenPlan}
-                className="px-2 py-1 rounded-sm font-label text-label-sm text-light-primary hover:underline whitespace-nowrap cursor-pointer"
+                className="ui-btn ui-btn-ghost px-2.5 py-1 text-label-sm text-light-primary hover:text-light-primary"
               >
                 Growth Plan →
               </button>
@@ -736,17 +842,15 @@ export function ClassroomViewport({
               <div
                 role="group"
                 aria-label="Polyhouse equipment"
-                className="flex flex-wrap items-center gap-0.5 rounded-sm bg-light-surface-container-low p-0.5"
+                className="ui-segment flex flex-wrap items-center gap-0.5"
               >
                 <button
                   type="button"
                   aria-pressed={simState.autoClimate}
                   onClick={onToggleAutoClimate}
                   title="Automatically manage all climate equipment using selected setpoint profile"
-                  className={`px-2 py-1 rounded-sm font-label text-label-sm transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
-                    simState.autoClimate
-                      ? 'bg-light-primary text-light-on-primary'
-                      : 'text-light-on-surface-variant hover:text-light-on-surface'
+                  className={`ui-btn px-2.5 py-1 text-label-sm ${
+                    simState.autoClimate ? 'ui-btn-primary' : 'ui-btn-ghost'
                   }`}
                 >
                   Auto
@@ -756,10 +860,8 @@ export function ClassroomViewport({
                   aria-pressed={physics.climate.ventOpen}
                   onClick={onToggleVent}
                   title="Roof ridge vent & roll-up side curtains"
-                  className={`px-2 py-1 rounded-sm font-label text-label-sm transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
-                    physics.climate.ventOpen
-                      ? 'bg-light-secondary text-light-on-secondary'
-                      : 'text-light-on-surface-variant hover:text-light-on-surface'
+                  className={`ui-btn px-2.5 py-1 text-label-sm ${
+                    physics.climate.ventOpen ? 'ui-btn-amber' : 'ui-btn-ghost'
                   }`}
                 >
                   Vent
@@ -769,10 +871,8 @@ export function ClassroomViewport({
                   aria-pressed={physics.climate.shadeActive}
                   onClick={onToggleShade}
                   title="Overhead Aluminet screen (50% day shade / night thermal energy blanket)"
-                  className={`px-2 py-1 rounded-sm font-label text-label-sm transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
-                    physics.climate.shadeActive
-                      ? 'bg-light-secondary text-light-on-secondary'
-                      : 'text-light-on-surface-variant hover:text-light-on-surface'
+                  className={`ui-btn px-2.5 py-1 text-label-sm ${
+                    physics.climate.shadeActive ? 'ui-btn-amber' : 'ui-btn-ghost'
                   }`}
                 >
                   {physics.climate.thermalBlanketActive ? 'Blanket' : 'Shade'}
@@ -782,10 +882,8 @@ export function ClassroomViewport({
                   aria-pressed={physics.climate.fansActive}
                   onClick={onToggleFan}
                   title="Exhaust cooling fans & cellulose pad wall"
-                  className={`px-2 py-1 rounded-sm font-label text-label-sm transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
-                    physics.climate.fansActive
-                      ? 'bg-light-secondary text-light-on-secondary'
-                      : 'text-light-on-surface-variant hover:text-light-on-surface'
+                  className={`ui-btn px-2.5 py-1 text-label-sm ${
+                    physics.climate.fansActive ? 'ui-btn-amber' : 'ui-btn-ghost'
                   }`}
                 >
                   Fans
@@ -795,10 +893,8 @@ export function ClassroomViewport({
                   aria-pressed={physics.climate.hafActive}
                   onClick={onToggleHaf}
                   title="Horizontal Airflow (HAF) overhead stirring fans equalizing temperature across beds"
-                  className={`px-2 py-1 rounded-sm font-label text-label-sm transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
-                    physics.climate.hafActive
-                      ? 'bg-light-primary text-light-on-primary'
-                      : 'text-light-on-surface-variant hover:text-light-on-surface'
+                  className={`ui-btn px-2.5 py-1 text-label-sm ${
+                    physics.climate.hafActive ? 'ui-btn-primary' : 'ui-btn-ghost'
                   }`}
                 >
                   HAF
@@ -808,10 +904,8 @@ export function ClassroomViewport({
                   aria-pressed={physics.climate.foggerActive}
                   onClick={onToggleFogger}
                   title="High-pressure evaporative cooling mist foggers"
-                  className={`px-2 py-1 rounded-sm font-label text-label-sm transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
-                    physics.climate.foggerActive
-                      ? 'bg-light-secondary text-light-on-secondary'
-                      : 'text-light-on-surface-variant hover:text-light-on-surface'
+                  className={`ui-btn px-2.5 py-1 text-label-sm ${
+                    physics.climate.foggerActive ? 'ui-btn-sky' : 'ui-btn-ghost'
                   }`}
                 >
                   Mist
@@ -821,10 +915,8 @@ export function ClassroomViewport({
                   aria-pressed={physics.climate.growLightActive}
                   onClick={onToggleGrowLight}
                   title="Full-spectrum horticultural LED bars"
-                  className={`px-2 py-1 rounded-sm font-label text-label-sm transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
-                    physics.climate.growLightActive
-                      ? 'bg-light-secondary text-light-on-secondary'
-                      : 'text-light-on-surface-variant hover:text-light-on-surface'
+                  className={`ui-btn px-2.5 py-1 text-label-sm ${
+                    physics.climate.growLightActive ? 'ui-btn-amber' : 'ui-btn-ghost'
                   }`}
                 >
                   Lights
@@ -834,12 +926,12 @@ export function ClassroomViewport({
                   aria-pressed={physics.climate.co2DosingActive}
                   onClick={onToggleCo2}
                   title="CO2 canister enrichment toward 900 ppm when vents & fans are closed"
-                  className={`px-2 py-1 rounded-sm font-label text-label-sm transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`ui-btn px-2.5 py-1 text-label-sm ${
                     physics.climate.co2DosingActive
                       ? physics.climate.ventOpen || physics.climate.fansActive
-                        ? 'bg-light-secondary text-light-on-secondary'
-                        : 'bg-light-primary text-light-on-primary'
-                      : 'text-light-on-surface-variant hover:text-light-on-surface'
+                        ? 'ui-btn-amber'
+                        : 'ui-btn-primary'
+                      : 'ui-btn-ghost'
                   }`}
                 >
                   CO₂
@@ -905,13 +997,13 @@ export function ClassroomViewport({
         </div>
       )}
 
-      {/* Unobstructed Interactive 3D Canvas + Docked Camera Strip */}
-      <div className="flex flex-col rounded-sm overflow-hidden border border-light-outline-variant bg-light-surface-container-low">
+      {/* Unobstructed Interactive 3D Canvas + Docked Camera & Action Console */}
+      <div className="flex flex-col rounded-md border border-light-outline-variant bg-light-surface-container-low shadow-inner">
         <div
-          className={`relative w-full ${
+          className={`relative w-full rounded-t-md overflow-hidden ${
             isExpanded
-              ? 'h-[390px] sm:h-[500px] lg:h-[calc(100vh-250px)] min-h-[420px] max-h-[700px]'
-              : 'h-[330px] sm:h-[430px] lg:h-[calc(100vh-335px)] min-h-[370px] max-h-[550px]'
+              ? 'h-[520px] sm:h-[640px] lg:h-[calc(100vh-175px)] min-h-[560px] max-h-[980px]'
+              : 'h-[460px] sm:h-[580px] lg:h-[calc(100vh-225px)] min-h-[520px] max-h-[860px]'
           }`}
         >
           <div id="agri-3d-mount" ref={mountRef} className="w-full h-full" />
@@ -927,6 +1019,29 @@ export function ClassroomViewport({
               <p className="font-body text-body-md text-light-on-surface-variant max-w-md">
                 Live simulation data remains active. Root moisture is {physics.loamVwc}%.
               </p>
+            </div>
+          )}
+
+          {/* Floating Lecture Telemetry Strip (Projector Mode) */}
+          {projectorMode && pinnedGaugeBar && (
+            <div
+              aria-label="Pinned live classroom telemetry"
+              className="pointer-events-auto hidden md:flex items-center gap-3 absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-md bg-[#0e1613]/95 border border-light-primary/45 font-mono text-[11px] tabular-nums shadow-xl"
+            >
+              <span className="text-amber-300">{formatSolarClock(physics.climate.solarHour)}</span>
+              <span className="text-light-on-surface">{physics.climate.tempC}°C · {physics.climate.rhPct}%</span>
+              <span className="text-sky-300">VPD {physics.climate.vpdKpa} kPa</span>
+              <span className="text-light-primary">VWC {physics.loamVwc}%</span>
+              <span className="text-yellow-300">PAR {physics.climate.parUmol}</span>
+              <span className="text-emerald-300">PV {physics.solarKw.toFixed(1)} kW</span>
+              <button
+                type="button"
+                onClick={() => setPinnedGaugeBar(false)}
+                aria-label="Hide floating telemetry bar"
+                className="text-light-on-surface-variant hover:text-light-on-surface cursor-pointer ml-1"
+              >
+                ×
+              </button>
             </div>
           )}
 
@@ -946,7 +1061,7 @@ export function ClassroomViewport({
             (activeCamPreset === 'warehouse' || activeCamPreset === 'warehouse-inside') && (
               <div
                 aria-label="FPO cold-room environment controls"
-                className="hidden sm:flex flex-col gap-2 absolute bottom-3 left-3 w-[300px] p-3 rounded-md bg-[#0b1518]/92 backdrop-blur-sm border border-light-primary/45 shadow-xl z-20"
+                className="hidden sm:flex flex-col gap-2 absolute bottom-3 left-3 w-[300px] p-3 rounded-md bg-[#0b1518]/94 border border-light-primary/45 shadow-xl z-20"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-label text-label-sm text-light-primary">
@@ -956,10 +1071,8 @@ export function ClassroomViewport({
                     type="button"
                     aria-pressed={warehouseState.autoSetupMode}
                     onClick={() => onWarehouseAutoSetup?.()}
-                    className={`px-2 py-0.5 rounded-sm font-label text-[10px] border transition-colors cursor-pointer whitespace-nowrap ${
-                      warehouseState.autoSetupMode
-                        ? 'bg-light-primary text-light-on-primary border-light-primary'
-                        : 'bg-light-surface-container text-light-on-surface border-light-outline-variant hover:border-light-primary'
+                    className={`ui-btn px-2 py-0.5 text-[10px] ${
+                      warehouseState.autoSetupMode ? 'ui-btn-primary' : 'ui-btn-surface'
                     }`}
                   >
                     {warehouseState.autoSetupMode ? 'Auto ON' : 'Auto Setup'}
@@ -972,7 +1085,7 @@ export function ClassroomViewport({
                   <span className="text-right">{warehouseState.ethylenePpm.toFixed(2)} ppm</span>
                 </div>
 
-                <label className="flex flex-col gap-0.5">
+                <label className="flex flex-col gap-1">
                   <div className="flex justify-between font-mono text-[10px] tabular-nums">
                     <span className="text-light-on-surface-variant">Target Temp</span>
                     <span className={warehouseState.targetTempC < 10 ? 'text-sky-300' : warehouseState.targetTempC > 16 ? 'text-accent' : 'text-light-primary'}>
@@ -988,11 +1101,11 @@ export function ClassroomViewport({
                     onChange={(e) =>
                       onWarehousePatch?.({ targetTempC: Number(e.target.value), autoSetupMode: false })
                     }
-                    className="w-full accent-teal-400 cursor-pointer"
+                    className="agri-slider w-full cursor-pointer"
                   />
                 </label>
 
-                <label className="flex flex-col gap-0.5">
+                <label className="flex flex-col gap-1">
                   <div className="flex justify-between font-mono text-[10px] tabular-nums">
                     <span className="text-light-on-surface-variant">Target RH</span>
                     <span className="text-sky-300">{warehouseState.targetRhPct}%</span>
@@ -1006,7 +1119,7 @@ export function ClassroomViewport({
                     onChange={(e) =>
                       onWarehousePatch?.({ targetRhPct: Number(e.target.value), autoSetupMode: false })
                     }
-                    className="w-full accent-sky-400 cursor-pointer"
+                    className="agri-slider w-full cursor-pointer"
                   />
                 </label>
 
@@ -1016,7 +1129,7 @@ export function ClassroomViewport({
                     onClick={() =>
                       onWarehousePatch?.({ targetTempC: 14, targetRhPct: 90, autoSetupMode: false })
                     }
-                    className="px-1.5 py-0.5 rounded-sm font-label text-[10px] bg-light-surface-container-low border border-light-outline-variant text-light-on-surface-variant hover:text-light-on-surface cursor-pointer"
+                    className="ui-btn ui-btn-surface px-1.5 py-1 text-[10px]"
                   >
                     Green 14°C
                   </button>
@@ -1025,7 +1138,7 @@ export function ClassroomViewport({
                     onClick={() =>
                       onWarehousePatch?.({ targetTempC: 12.5, targetRhPct: 90, autoSetupMode: false })
                     }
-                    className="px-1.5 py-0.5 rounded-sm font-label text-[10px] bg-light-surface-container-low border border-light-outline-variant text-light-on-surface-variant hover:text-light-on-surface cursor-pointer"
+                    className="ui-btn ui-btn-surface px-1.5 py-1 text-[10px]"
                   >
                     Mix 12.5°C
                   </button>
@@ -1034,7 +1147,7 @@ export function ClassroomViewport({
                     onClick={() =>
                       onWarehousePatch?.({ targetTempC: 10.5, targetRhPct: 92, autoSetupMode: false })
                     }
-                    className="px-1.5 py-0.5 rounded-sm font-label text-[10px] bg-light-surface-container-low border border-light-outline-variant text-light-on-surface-variant hover:text-light-on-surface cursor-pointer"
+                    className="ui-btn ui-btn-surface px-1.5 py-1 text-[10px]"
                   >
                     Ripe 10.5°C
                   </button>
@@ -1050,10 +1163,8 @@ export function ClassroomViewport({
                         autoSetupMode: false,
                       })
                     }
-                    className={`px-1.5 py-0.5 rounded-sm font-label text-[10px] border cursor-pointer ${
-                      warehouseState.ethyleneScrubberOn
-                        ? 'bg-light-primary text-light-on-primary border-light-primary'
-                        : 'bg-light-surface-container-low text-light-on-surface-variant border-light-outline-variant'
+                    className={`ui-btn px-1.5 py-1 text-[10px] ${
+                      warehouseState.ethyleneScrubberOn ? 'ui-btn-primary' : 'ui-btn-surface'
                     }`}
                   >
                     Scrubber {warehouseState.ethyleneScrubberOn ? 'On' : 'Off'}
@@ -1067,10 +1178,8 @@ export function ClassroomViewport({
                         autoSetupMode: false,
                       })
                     }
-                    className={`px-1.5 py-0.5 rounded-sm font-label text-[10px] border cursor-pointer ${
-                      warehouseState.hydroCoolerOn
-                        ? 'bg-light-primary text-light-on-primary border-light-primary'
-                        : 'bg-light-surface-container-low text-light-on-surface-variant border-light-outline-variant'
+                    className={`ui-btn px-1.5 py-1 text-[10px] ${
+                      warehouseState.hydroCoolerOn ? 'ui-btn-primary' : 'ui-btn-surface'
                     }`}
                   >
                     Pre-Cool {warehouseState.hydroCoolerOn ? 'On' : 'Off'}
@@ -1084,6 +1193,24 @@ export function ClassroomViewport({
                 )}
               </div>
             )}
+
+          {/* Contextual single-line Walk-Through guidance bar (visible only while walking) */}
+          {activeCamPreset === 'walkthrough' && (
+            <div className="pointer-events-none absolute bottom-3 inset-x-0 z-20 flex justify-center px-3">
+              <div className="pointer-events-auto inline-flex items-center gap-2.5 px-3 py-1.5 rounded-md bg-[#0f1613]/92 border border-light-primary/45 shadow-xl">
+                <span className="font-mono text-[11px] text-light-on-surface whitespace-nowrap">
+                  Drag to look · Scroll or WASD to walk · Esc to exit
+                </span>
+                <button
+                  type="button"
+                  onClick={() => sceneRef.current?.exitWalkthrough(true)}
+                  className="ui-btn ui-btn-subtle px-2 py-0.5 text-[10px]"
+                >
+                  Exit Walk
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Mobile-Docked Active Inspector (keeps mobile 3D view clear) */}
@@ -1097,149 +1224,411 @@ export function ClassroomViewport({
           </div>
         )}
 
-        {/* Single-Row Docked Camera, Quick-Inspect & Overlay Bar */}
+        {/* Organized Two-Band Camera Dock & Quick-Action Console */}
         <div
           role="toolbar"
           aria-label="Camera and inspection controls"
-          className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-light-surface-container-lowest border-t border-light-outline-variant"
+          className="flex flex-col gap-1.5 px-2.5 py-2 rounded-b-md bg-[#141b17] border-t border-light-outline-variant/90"
         >
-          {/* Left: Quick Sensor/Plant Inspection Triggers */}
-          <div className="flex items-center gap-1.5">
-            {simState.showSensors && (
-              <button
-                type="button"
-                onClick={() => sceneRef.current?.selectSensorById('S-02')}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm font-label text-label-sm transition-colors duration-150 ease-out cursor-pointer whitespace-nowrap shrink-0 ${
-                  selectedSensor
-                    ? 'bg-light-surface-variant text-light-primary'
-                    : 'bg-light-surface-container-low text-light-on-surface-variant hover:text-light-primary'
-                }`}
+          {/* Band 1: Core Camera Views + More Views Menu + Orbit/Pan Mode + Zoom */}
+          <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <div
+                role="group"
+                aria-label="Primary camera views"
+                className="ui-segment inline-flex flex-wrap items-center gap-0.5"
               >
-                <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-                  sensors
-                </span>
-                <span>Inspect Sensor</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => sceneRef.current?.stepPlantSelection(1)}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm font-label text-label-sm transition-colors duration-150 ease-out cursor-pointer whitespace-nowrap shrink-0 ${
-                selectedPlant
-                  ? 'bg-light-surface-variant text-light-secondary'
-                  : 'bg-light-surface-container-low text-light-on-surface-variant hover:text-light-secondary'
-              }`}
-            >
-              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-                eco
-              </span>
-              <span>Inspect Plant</span>
-            </button>
+                {PRIMARY_CAMERA_PRESETS.map((preset) => {
+                  const active = activeCamPreset === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => handlePresetClick(preset.id)}
+                      className={`ui-btn px-2.5 py-1 text-label-sm ${
+                        active ? 'ui-btn-primary' : 'ui-btn-ghost'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Compact More Views Popover for specialized close-ups & angles */}
+              <div ref={moreViewsRef} className="relative">
+                {(() => {
+                  const activeExtra = EXTRA_CAMERA_PRESETS.find((p) => p.id === activeCamPreset);
+                  return (
+                    <button
+                      type="button"
+                      aria-expanded={moreViewsOpen}
+                      aria-haspopup="menu"
+                      onClick={() => setMoreViewsOpen((v) => !v)}
+                      className={`ui-btn px-2.5 py-1.5 text-label-sm ${
+                        activeExtra
+                          ? 'ui-btn-primary'
+                          : moreViewsOpen
+                            ? 'ui-btn-subtle'
+                            : 'ui-btn-surface hover:text-light-primary'
+                      }`}
+                    >
+                      <span>{activeExtra ? activeExtra.label : 'More Views'}</span>
+                      <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                        {moreViewsOpen ? 'expand_less' : 'expand_more'}
+                      </span>
+                    </button>
+                  );
+                })()}
+
+                {moreViewsOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Specialized camera angles"
+                    className="absolute left-0 bottom-full mb-1.5 z-30 w-56 p-1.5 rounded-lg bg-[#121915] border border-light-outline-variant shadow-2xl flex flex-col gap-0.5"
+                  >
+                    {EXTRA_CAMERA_PRESETS.map((preset) => {
+                      const active = activeCamPreset === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => handlePresetClick(preset.id)}
+                          className={`ui-btn w-full justify-between px-2.5 py-1.5 text-left text-label-sm ${
+                            active ? 'ui-btn-subtle' : 'ui-btn-ghost'
+                          }`}
+                        >
+                          <span className="flex flex-col items-start min-w-0">
+                            <span className="text-label-sm">{preset.label}</span>
+                            <span className="font-body text-[10px] text-light-on-surface-variant font-normal truncate max-w-[180px]">
+                              {preset.hint}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Right: Left-Drag Orbit / Pan Mode + Zoom & Reset */}
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <div
+                role="group"
+                aria-label="Mouse drag mode"
+                className="ui-segment inline-flex items-center gap-0.5"
+              >
+                <button
+                  type="button"
+                  aria-pressed={navMode === 'orbit' && activeCamPreset !== 'walkthrough'}
+                  onClick={() => handleNavModeChange('orbit')}
+                  title="Left-drag orbits & tilts freely (Right-drag pans)"
+                  className={`ui-btn px-2 py-1 text-label-sm ${
+                    navMode === 'orbit' && activeCamPreset !== 'walkthrough'
+                      ? 'ui-btn-subtle'
+                      : 'ui-btn-ghost'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                    360
+                  </span>
+                  <span>Orbit</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={navMode === 'pan' && activeCamPreset !== 'walkthrough'}
+                  onClick={() => handleNavModeChange('pan')}
+                  title="Left-drag pans smoothly across the farm (Right-drag orbits)"
+                  className={`ui-btn px-2 py-1 text-label-sm ${
+                    navMode === 'pan' && activeCamPreset !== 'walkthrough'
+                      ? 'ui-btn-subtle'
+                      : 'ui-btn-ghost'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                    pan_tool
+                  </span>
+                  <span>Pan</span>
+                </button>
+              </div>
+
+              <div className="ui-segment inline-flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  id="zoom-out-btn"
+                  aria-label="Zoom out"
+                  title="Zoom out"
+                  onClick={() => sceneRef.current?.zoomOut()}
+                  className="ui-btn ui-btn-ghost w-7 h-7"
+                >
+                  <span className="material-symbols-outlined text-[16px]">remove</span>
+                </button>
+                <button
+                  type="button"
+                  id="zoom-in-btn"
+                  aria-label="Zoom in"
+                  title="Zoom in"
+                  onClick={() => sceneRef.current?.zoomIn()}
+                  className="ui-btn ui-btn-ghost w-7 h-7"
+                >
+                  <span className="material-symbols-outlined text-[16px]">add</span>
+                </button>
+                <button
+                  type="button"
+                  id="reset-cam-btn"
+                  aria-label="Reset camera"
+                  title="Reset camera view (R)"
+                  onClick={handleReset}
+                  className="ui-btn ui-btn-ghost px-2.5 h-7 text-label-sm"
+                >
+                  Reset
+                </button>
+              </div>
+            </div>
           </div>
 
-          {/* Center: Camera Presets + Zoom */}
-          <div className="flex items-center gap-1.5 overflow-x-auto max-w-full">
-            <div role="group" aria-label="Camera angle" className="flex items-center gap-0.5 shrink-0">
-              {CAMERA_PRESETS.map((preset) => {
-                const active = activeCamPreset === preset.id;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => handlePresetClick(preset.id)}
-                    className={`px-2 py-1 rounded-sm font-label text-label-sm transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
-                      active
-                        ? 'bg-light-surface-variant text-light-primary'
-                        : 'text-light-on-surface-variant hover:text-light-on-surface'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
+          {/* Band 2: Quick Inspectors, Follow Mode, Solar Arc & Viewport Utilities */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {simState.showSensors && (
+                <button
+                  type="button"
+                  onClick={() => sceneRef.current?.selectSensorById('S-02')}
+                  className={`ui-btn px-2.5 py-1 text-label-sm ${
+                    selectedSensor ? 'ui-btn-subtle' : 'ui-btn-surface hover:text-light-primary'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                    sensors
+                  </span>
+                  <span>Inspect Sensor</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => sceneRef.current?.stepPlantSelection(1)}
+                className={`ui-btn px-2.5 py-1 text-label-sm ${
+                  selectedPlant ? 'ui-btn-subtle-amber' : 'ui-btn-surface hover:text-light-secondary'
+                }`}
+              >
+                <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                  eco
+                </span>
+                <span>Inspect Plant</span>
+              </button>
               <button
                 type="button"
                 onClick={handleFocusActive}
                 title={selectedPlant || selectedSensor ? 'Focus camera on selected object' : 'Center farm camera'}
-                className="px-2 py-1 rounded-sm font-label text-label-sm text-light-secondary hover:bg-light-surface-variant transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer"
+                className="ui-btn ui-btn-surface px-2.5 py-1 text-label-sm text-light-secondary hover:text-light-secondary"
               >
-                Focus
+                <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                  center_focus_strong
+                </span>
+                <span>Focus</span>
               </button>
+              {onOpenMicroscope && (
+                <button
+                  type="button"
+                  onClick={() => onOpenMicroscope(selectedSensor ? 'root-hair' : 'stomata')}
+                  title="Open interactive 3D cellular microscope (Stomata, Chloroplast & Root Hairs)"
+                  className="ui-btn ui-btn-surface px-2.5 py-1 text-label-sm text-light-primary hover:text-light-primary"
+                >
+                  <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                    biotech
+                  </span>
+                  <span>Microscope 3D</span>
+                </button>
+              )}
+
+              {/* Custom Camera Bookmarks Popover (Upgrade 9) */}
+              {onSaveBookmark && (
+                <div ref={bookmarksRef} className="relative">
+                  <button
+                    type="button"
+                    aria-expanded={bookmarksOpen}
+                    onClick={() => setBookmarksOpen((v) => !v)}
+                    title="Save and recall custom 3D camera angles"
+                    className={`ui-btn px-2.5 py-1 text-label-sm ${
+                      bookmarksOpen ? 'ui-btn-subtle' : 'ui-btn-surface hover:text-light-primary'
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                      bookmark
+                    </span>
+                    <span>Views ({cameraBookmarks.length})</span>
+                  </button>
+
+                  {bookmarksOpen && (
+                    <div className="absolute left-0 bottom-full mb-1.5 z-30 w-60 p-2 rounded-lg bg-[#121915] border border-light-outline-variant shadow-2xl flex flex-col gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const pose = sceneRef.current?.getCameraPose();
+                          if (!pose) return;
+                          onSaveBookmark({
+                            id: `bm-${Date.now()}`,
+                            name: `Saved View ${cameraBookmarks.length + 1} (${formatSolarClock(physics.climate.solarHour)})`,
+                            pos: pose.pos,
+                            target: pose.target,
+                          });
+                        }}
+                        className="ui-btn ui-btn-primary w-full py-1 px-2 text-label-sm"
+                      >
+                        + Save Current Camera Angle
+                      </button>
+                      {cameraBookmarks.length === 0 ? (
+                        <p className="font-body text-[11px] text-light-on-surface-variant px-1 py-1">
+                          Orbit anywhere and save viewpoints for quick classroom demos.
+                        </p>
+                      ) : (
+                        <div className="flex flex-col gap-1 max-h-40 overflow-y-auto">
+                          {cameraBookmarks.map((bm) => (
+                            <div key={bm.id} className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveCamPreset(null);
+                                  sceneRef.current?.setCameraPose(bm.pos, bm.target);
+                                  setBookmarksOpen(false);
+                                }}
+                                className="ui-btn ui-btn-ghost flex-1 justify-start px-2 py-1 text-[11px] truncate"
+                              >
+                                {bm.name}
+                              </button>
+                              {onDeleteBookmark && (
+                                <button
+                                  type="button"
+                                  aria-label={`Delete ${bm.name}`}
+                                  onClick={() => onDeleteBookmark(bm.id)}
+                                  className="px-1.5 py-0.5 text-[11px] text-light-on-surface-variant hover:text-accent cursor-pointer"
+                                >
+                                  ×
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
-            <span className="w-px h-4 bg-light-outline-variant shrink-0" aria-hidden="true" />
-
-            <div className="flex items-center gap-0.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {caretakerState && (
+                <button
+                  type="button"
+                  aria-pressed={caretakerState.followCamera}
+                  onClick={() => onCaretakerFollowToggle?.()}
+                  title="Follow polyhouse caretaker Ramesh"
+                  className={`ui-btn px-2.5 py-1 text-label-sm ${
+                    caretakerState.followCamera
+                      ? 'ui-btn-primary'
+                      : 'ui-btn-surface hover:text-light-primary'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                    person_pin_circle
+                  </span>
+                  <span>Caretaker</span>
+                </button>
+              )}
               <button
                 type="button"
-                id="zoom-out-btn"
-                aria-label="Zoom out"
-                onClick={() => sceneRef.current?.zoomOut()}
-                className="inline-flex items-center justify-center w-7 h-7 rounded-sm text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container cursor-pointer"
+                aria-pressed={showSolarArc}
+                onClick={handleToggleSolarArc}
+                title="Toggle 3D East-to-West daily solar path overlay"
+                className={`ui-btn px-2.5 py-1 text-label-sm ${
+                  showSolarArc
+                    ? 'ui-btn-amber'
+                    : 'ui-btn-surface hover:text-light-secondary'
+                }`}
               >
-                <span className="material-symbols-outlined text-body-md">remove</span>
+                <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                  wb_sunny
+                </span>
+                <span>Sun Arc</span>
               </button>
               <button
                 type="button"
-                id="zoom-in-btn"
-                aria-label="Zoom in"
-                onClick={() => sceneRef.current?.zoomIn()}
-                className="inline-flex items-center justify-center w-7 h-7 rounded-sm text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container cursor-pointer"
+                onClick={() => {
+                  const dataUrl = sceneRef.current?.captureSnapshotDataUrl();
+                  if (!dataUrl) return;
+                  const a = document.createElement('a');
+                  a.href = dataUrl;
+                  a.download = `krushi-gurukul-3d-day${Math.round(physics.daysAfterTransplant)}.png`;
+                  a.click();
+                }}
+                title="Export high-resolution 3D PNG snapshot"
+                className="ui-btn ui-btn-surface px-2 py-1 text-label-sm hover:text-light-primary"
               >
-                <span className="material-symbols-outlined text-body-md">add</span>
+                <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                  photo_camera
+                </span>
+                <span className="hidden lg:inline">PNG</span>
               </button>
+              {onExportCsvReport && (
+                <button
+                  type="button"
+                  onClick={onExportCsvReport}
+                  title="Download complete scientific CSV lab report"
+                  className="ui-btn ui-btn-surface px-2 py-1 text-label-sm hover:text-light-primary"
+                >
+                  <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                    download
+                  </span>
+                  <span className="hidden lg:inline">CSV</span>
+                </button>
+              )}
               <button
                 type="button"
-                id="reset-cam-btn"
-                aria-label="Reset camera"
-                onClick={handleReset}
-                className="px-2 py-1 rounded-sm font-label text-label-sm text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={handleToggleAudio}
+                title="Toggle live farm soundscape (wind, rain, pump, fans)"
+                aria-label={audioEnabled ? 'Mute farm audio' : 'Unmute farm audio'}
+                aria-pressed={audioEnabled}
+                className={`ui-btn px-2.5 py-1 text-label-sm ${
+                  audioEnabled ? 'ui-btn-subtle' : 'ui-btn-surface hover:text-light-primary'
+                }`}
               >
-                Reset
+                <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                  {audioEnabled ? 'volume_up' : 'volume_off'}
+                </span>
+                <span className="hidden md:inline">{audioEnabled ? 'Sound On' : 'Sound'}</span>
+              </button>
+              {projectorMode && !pinnedGaugeBar && (
+                <button
+                  type="button"
+                  onClick={() => setPinnedGaugeBar(true)}
+                  className="ui-btn ui-btn-surface px-2 py-1 text-label-sm text-light-primary"
+                >
+                  Show Telemetry
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setHudVisible((prev) => !prev)}
+                title="Show or hide 3D inspector overlay (H)"
+                aria-label={hudVisible ? 'Hide inspector card' : 'Show inspector card'}
+                className="hidden sm:inline-flex ui-btn ui-btn-surface px-2.5 py-1 text-label-sm hover:text-light-primary"
+              >
+                <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                  {hudVisible ? 'visibility_off' : 'visibility'}
+                </span>
+                <span>{hudVisible ? 'Hide Card' : 'Show Card'}</span>
               </button>
             </div>
-          </div>
-
-          {/* Right: Ambience Audio & HUD Inspector Toggles */}
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={handleToggleAudio}
-              title="Toggle live farm soundscape (wind, rain, pump, fans)"
-              aria-label={audioEnabled ? 'Mute farm audio' : 'Unmute farm audio'}
-              aria-pressed={audioEnabled}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm font-label text-label-sm transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
-                audioEnabled
-                  ? 'text-light-primary bg-light-surface-container'
-                  : 'text-light-on-surface-variant hover:text-light-primary hover:bg-light-surface-container'
-              }`}
-            >
-              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-                {audioEnabled ? 'volume_up' : 'volume_off'}
-              </span>
-              <span className="hidden md:inline">{audioEnabled ? 'Sound On' : 'Sound'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setHudVisible((prev) => !prev)}
-              title="Show or hide 3D inspector overlay (H)"
-              aria-label={hudVisible ? 'Hide inspector card' : 'Show inspector card'}
-              className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-sm font-label text-label-sm text-light-on-surface-variant hover:text-light-primary hover:bg-light-surface-container transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-                {hudVisible ? 'visibility_off' : 'visibility'}
-              </span>
-              <span>{hudVisible ? 'Hide Card' : 'Show Card'}</span>
-            </button>
           </div>
         </div>
       </div>
 
       {/* Live Telemetry Summary Strip */}
-      <footer className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1.5 tabular-nums">
-        <div className="flex flex-col gap-0.5">
+      <footer className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-0 sm:divide-x sm:divide-light-outline-variant/60 pt-1 tabular-nums">
+        <div className="flex flex-col gap-0.5 sm:pr-3">
           <span className="font-label text-label-sm text-light-on-surface-variant">
             {isNft ? 'Root Mat Moisture' : 'Root Moisture'}
           </span>
@@ -1253,7 +1642,7 @@ export function ClassroomViewport({
           </div>
         </div>
 
-        <div className="flex flex-col gap-0.5">
+        <div className="flex flex-col gap-0.5 sm:px-3">
           <span className="font-label text-label-sm text-light-on-surface-variant">
             Climate &amp; Air
           </span>
@@ -1267,7 +1656,7 @@ export function ClassroomViewport({
           </div>
         </div>
 
-        <div className="flex flex-col gap-0.5">
+        <div className="flex flex-col gap-0.5 sm:px-3">
           <span className="font-label text-label-sm text-light-on-surface-variant">
             Crop Stage
           </span>
@@ -1281,7 +1670,7 @@ export function ClassroomViewport({
           </div>
         </div>
 
-        <div className="flex flex-col gap-0.5">
+        <div className="flex flex-col gap-0.5 sm:pl-3">
           <span className="font-label text-label-sm text-light-on-surface-variant">
             {isNft ? 'Water Efficiency' : 'Efficiency & Drainage'}
           </span>

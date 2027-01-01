@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { createMarigoldLeafTexture } from './worldAndBotany3D';
+import { attachPbrWaterShader } from './graphicsShaders3D';
 
 /**
  * Live, procedurally animated Controlled-Environment Agriculture (CEA) & Exterior Agro-Ecology Layer.
@@ -48,6 +49,8 @@ export interface CeaEcologyContext {
   isDay: boolean;
   isPlaying: boolean;
   showPolyhouse: boolean;
+  sunDir?: THREE.Vector3;
+  skyColor?: THREE.Color;
   delta: number;
   elapsed: number;
 }
@@ -208,6 +211,36 @@ export function buildCeaAgronomyAndEcology(params: {
     transparent: true,
     opacity: 0.78,
   });
+  const pondWaterMat = new THREE.MeshPhysicalMaterial({
+    color: 0x127894,
+    roughness: 0.06,
+    metalness: 0.12,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    transparent: true,
+    opacity: 0.88,
+  });
+  const pondWaterUniforms = attachPbrWaterShader(pondWaterMat, 'pond', {
+    shallowColor: 0x2f8f88,
+    deepColor: 0x0a2e3d,
+    rippleScale: 4.1,
+    rainRingScale: 1.9,
+  });
+  const panWaterMat = new THREE.MeshPhysicalMaterial({
+    color: 0x1a8fb0,
+    roughness: 0.04,
+    metalness: 0.15,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.04,
+    transparent: true,
+    opacity: 0.86,
+  });
+  const panWaterUniforms = attachPbrWaterShader(panWaterMat, 'pan', {
+    shallowColor: 0x4ca9c4,
+    deepColor: 0x114963,
+    rippleScale: 13.5,
+    rainRingScale: 4.6,
+  });
   const footbathLiquidMat = new THREE.MeshPhysicalMaterial({
     color: 0x14b8a6,
     emissive: 0x0f766e,
@@ -310,10 +343,10 @@ export function buildCeaAgronomyAndEcology(params: {
   const stickyCardAnchors: Array<{ x: number; y: number; z: number; rotY: number }> = [];
 
   for (let i = 0; i < bedXs.length; i++) {
-    for (const cz of [-1.25, 0.95]) {
+    for (const cz of [-2.35, 0.0, 2.25]) {
       const pivot = new THREE.Group();
       const x = bedXs[i] + 0.16;
-      pivot.position.set(x, 1.46, cz);
+      pivot.position.set(x, polyH - 0.14, cz);
       const rotY = i % 2 === 0 ? 0.22 : -0.25;
       pivot.rotation.y = rotY;
 
@@ -325,7 +358,7 @@ export function buildCeaAgronomyAndEcology(params: {
       pivot.add(wire, card);
       insideGroup.add(pivot);
       stickyCardPivots.push(pivot);
-      stickyCardAnchors.push({ x, y: 1.02, z: cz, rotY });
+      stickyCardAnchors.push({ x, y: polyH - 0.58, z: cz, rotY });
     }
   }
 
@@ -358,7 +391,7 @@ export function buildCeaAgronomyAndEcology(params: {
 
   // --- 1B. Delta Pheromone Trap for Tuta absoluta with Lure Vapor Wisps ---
   const trapPivot = new THREE.Group();
-  trapPivot.position.set(0.0, 1.88, -0.55);
+  trapPivot.position.set(0.0, polyH + 0.36, -0.75);
   const trapWire = new THREE.Mesh(wireGeo, steelMat);
   trapWire.position.y = -0.19;
   const trapGeo = new THREE.CylinderGeometry(0.11, 0.125, 0.28, 3, 1, true);
@@ -391,7 +424,7 @@ export function buildCeaAgronomyAndEcology(params: {
 
   // --- 1C. Bumblebee Pollination Hive Box + 8 Animated Foraging Bumblebees ---
   const hiveGroup = new THREE.Group();
-  hiveGroup.position.set(0.36, 0.0, 1.48);
+  hiveGroup.position.set(0.42, 0.0, 2.15);
   hiveGroup.rotation.y = -0.35;
   const hiveStandGeo = new THREE.BoxGeometry(0.34, 0.34, 0.28);
   const hiveBoxGeo = new THREE.BoxGeometry(0.38, 0.25, 0.3);
@@ -446,16 +479,16 @@ export function buildCeaAgronomyAndEcology(params: {
       phase: (i / 8) * Math.PI * 2,
       speed: 0.72 + (i % 3) * 0.18,
       targetBed: i % bedXs.length,
-      laneZ: -1.1 + (i % 4) * 0.68,
-      radiusX: 0.28 + (i % 3) * 0.14,
-      radiusZ: 0.42 + (i % 2) * 0.28,
-      heightBase: 0.72 + (i % 3) * 0.19,
+      laneZ: -2.4 + (i % 4) * 1.55,
+      radiusX: 0.32 + (i % 3) * 0.16,
+      radiusZ: 0.56 + (i % 2) * 0.32,
+      heightBase: 0.78 + (i % 3) * 0.22,
     });
   }
 
   // --- 1D. Drainage Lysimeter Tray + Graduated Clear Cylinder + Live Runoff & Screen ---
   const lysGroup = new THREE.Group();
-  lysGroup.position.set(bedXs[1] + 0.12, 0.0, 1.42);
+  lysGroup.position.set(bedXs[Math.min(2, bedXs.length - 1)] + 0.14, 0.0, 2.05);
   const trayGeo = new THREE.BoxGeometry(0.46, 0.07, 0.3);
   const spoutGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.14, 8);
   const cylShellGeo = new THREE.CylinderGeometry(0.056, 0.056, 0.32, 18, 1, true);
@@ -571,9 +604,9 @@ export function buildCeaAgronomyAndEcology(params: {
 
   // --- 1F. Hanging PAR Quantum Light Sensor Bar with Live LED Strip & Display ---
   const parGroup = new THREE.Group();
-  parGroup.position.set(0, 1.44, 0.45);
-  const parBarGeo = new THREE.BoxGeometry(0.88, 0.036, 0.046);
-  const parLedGeo = new THREE.BoxGeometry(0.74, 0.012, 0.052);
+  parGroup.position.set(0, polyH - 0.14, 0.85);
+  const parBarGeo = new THREE.BoxGeometry(0.96, 0.036, 0.046);
+  const parLedGeo = new THREE.BoxGeometry(0.82, 0.012, 0.052);
   const parCellGeo = new THREE.CylinderGeometry(0.026, 0.026, 0.026, 14);
   const parCableGeo = new THREE.CylinderGeometry(0.003, 0.003, 0.56, 4);
   const parBar = new THREE.Mesh(parBarGeo, steelMat);
@@ -582,9 +615,9 @@ export function buildCeaAgronomyAndEcology(params: {
   const parCell = new THREE.Mesh(parCellGeo, whiteMat);
   parCell.position.y = 0.024;
   const parCableL = new THREE.Mesh(parCableGeo, steelMat);
-  parCableL.position.set(-0.32, 0.28, 0);
+  parCableL.position.set(-0.36, 0.28, 0);
   const parCableR = new THREE.Mesh(parCableGeo, steelMat);
-  parCableR.position.set(0.32, 0.28, 0);
+  parCableR.position.set(0.36, 0.28, 0);
 
   const parLabel = createCanvasLabel(256, 128, anisotropy, disposables);
   const parScreenMat = new THREE.MeshBasicMaterial({ map: parLabel.tex });
@@ -600,18 +633,18 @@ export function buildCeaAgronomyAndEcology(params: {
   // --- 1G. Overhead Trellis Roller Hooks with Spinning Bobbins & Swaying Crop Twines ---
   const hookGeo = new THREE.TorusGeometry(0.026, 0.005, 6, 12);
   const bobbinGeo = new THREE.CylinderGeometry(0.02, 0.02, 0.016, 10);
-  const twineGeo = new THREE.CylinderGeometry(0.0028, 0.0028, 1.12, 4);
+  const twineGeo = new THREE.CylinderGeometry(0.0028, 0.0028, 1.58, 4);
   const trellisBobbins: THREE.Mesh[] = [];
   const trellisTwines: THREE.Mesh[] = [];
   for (const bx of bedXs) {
-    for (const hz of [-1.45, -0.45, 0.55, 1.55]) {
+    for (const hz of [-2.85, -1.0, 0.95, 2.85]) {
       const h = new THREE.Mesh(hookGeo, whiteMat);
-      h.position.set(bx, polyH - 0.03, hz);
+      h.position.set(bx, polyH + 0.08, hz);
       const bob = new THREE.Mesh(bobbinGeo, hazardYellowMat);
       bob.rotation.x = Math.PI / 2;
-      bob.position.set(bx, polyH - 0.03, hz);
+      bob.position.set(bx, polyH + 0.08, hz);
       const tw = new THREE.Mesh(twineGeo, twineMat);
-      tw.position.set(bx, polyH - 0.6, hz);
+      tw.position.set(bx, polyH - 0.72, hz);
       insideGroup.add(h, bob, tw);
       trellisBobbins.push(bob);
       trellisTwines.push(tw);
@@ -702,7 +735,7 @@ export function buildCeaAgronomyAndEcology(params: {
   const panWaterGeo = new THREE.CircleGeometry(0.262, 20);
   const panRim = new THREE.Mesh(panRimGeo, steelMat);
   panRim.position.y = 0.065;
-  const panWater = new THREE.Mesh(panWaterGeo, waterMat);
+  const panWater = new THREE.Mesh(panWaterGeo, panWaterMat);
   panWater.rotation.x = -Math.PI / 2;
   panWater.position.y = 0.115;
 
@@ -727,14 +760,14 @@ export function buildCeaAgronomyAndEcology(params: {
 
   // --- 2E. Rainwater Bioswale / Retention Pond with Inflow Chute, Ripples & Staff Gauge ---
   const pondGroup = new THREE.Group();
-  pondGroup.position.set(7.4, -1.24, 5.4);
+  pondGroup.position.set(10.4, -1.24, 7.2);
   const pondBedGeo = new THREE.CircleGeometry(2.45, 28);
   const pondBedMat = new THREE.MeshStandardMaterial({ color: 0x203025, roughness: 0.96 });
   const pondBed = new THREE.Mesh(pondBedGeo, pondBedMat);
   pondBed.rotation.x = -Math.PI / 2;
   pondBed.position.y = 0.02;
   const pondWaterGeo = new THREE.CircleGeometry(2.2, 28);
-  const pondWater = new THREE.Mesh(pondWaterGeo, waterMat);
+  const pondWater = new THREE.Mesh(pondWaterGeo, pondWaterMat);
   pondWater.rotation.x = -Math.PI / 2;
   pondWater.position.y = 0.09;
   pondGroup.add(pondBed, pondWater);
@@ -890,9 +923,9 @@ export function buildCeaAgronomyAndEcology(params: {
 
   const marigoldGroups: THREE.Group[] = [];
   const borderCoords: Array<[number, number]> = [];
-  for (let i = 0; i < 8; i++) {
-    borderCoords.push([-3.85 + i * 0.36, polyD + 0.65]);
-    borderCoords.push([1.15 + i * 0.36, polyD + 0.65]);
+  for (let i = 0; i < 10; i++) {
+    borderCoords.push([-polyW + 0.38 + i * 0.38, polyD + 0.68]);
+    borderCoords.push([1.18 + i * 0.38, polyD + 0.68]);
   }
   borderCoords.forEach(([mx, mz], idx) => {
     const mg = new THREE.Group();
@@ -978,10 +1011,10 @@ export function buildCeaAgronomyAndEcology(params: {
       rightWing: rw,
       phase: i * 1.1,
       speed: 0.9 + (i % 3) * 0.25,
-      centerX: i < 3 ? -2.45 + i * 0.75 : 2.1 + (i - 3) * 0.75,
-      centerZ: polyD + 0.68,
-      ampX: 0.65,
-      ampZ: 0.24,
+      centerX: i < 3 ? -3.45 + i * 0.95 : 2.3 + (i - 3) * 0.95,
+      centerZ: polyD + 0.72,
+      ampX: 0.78,
+      ampZ: 0.28,
     });
   }
 
@@ -1054,6 +1087,8 @@ export function buildCeaAgronomyAndEcology(params: {
     pondBedGeo,
     pondBedMat,
     pondWaterGeo,
+    pondWaterMat,
+    panWaterMat,
     chuteGeo,
     chuteMat,
     inflowStreamGeo,
@@ -1451,6 +1486,28 @@ export function buildCeaAgronomyAndEcology(params: {
     const pondY = 0.09 + rainLift + Math.sin(animTime * 1.6) * 0.006;
     pondWater.position.y = pondY;
     inflowStream.visible = isRaining;
+
+    // Live PBR water shader uniforms for pond & Class-A evaporation pan
+    const rainNorm = THREE.MathUtils.clamp(ctx.rainMmHr / 6.5, 0, 1);
+    const windNorm = THREE.MathUtils.clamp(ctx.windMs / 4.0, 0.15, 1.5);
+    pondWaterUniforms.uTime.value = animTime;
+    pondWaterUniforms.uRain.value = rainNorm;
+    pondWaterUniforms.uWind.value = windNorm;
+    panWaterUniforms.uTime.value = animTime;
+    panWaterUniforms.uRain.value = rainNorm;
+    panWaterUniforms.uWind.value = windNorm * 0.65;
+    if (ctx.sunDir) {
+      pondWaterUniforms.uSunDir.value.copy(ctx.sunDir);
+      panWaterUniforms.uSunDir.value.copy(ctx.sunDir);
+    }
+    if (ctx.skyColor) {
+      pondWaterUniforms.uSkyColor.value.copy(ctx.skyColor);
+      panWaterUniforms.uSkyColor.value.copy(ctx.skyColor);
+    } else {
+      _color.setHex(ctx.isDay ? 0x6ea8c9 : 0x13222c);
+      pondWaterUniforms.uSkyColor.value.copy(_color);
+      panWaterUniforms.uSkyColor.value.copy(_color);
+    }
 
     for (let i = 0; i < pondRipples.length; i++) {
       const showRipple = i === 0 ? true : isRaining;

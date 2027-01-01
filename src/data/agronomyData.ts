@@ -74,9 +74,9 @@ export const FARM_MODEL_PRESETS: FarmModelPreset[] = [
 ];
 
 export const SENSOR_NODE_SPECS = [
-  { id: 'S-01', label: 'Probe S-01', zone: 'Topsoil · 15 cm', depthCm: 15, pos: [-2.25, 0.09, 0.55] as const },
-  { id: 'S-02', label: 'Probe S-02', zone: 'Root Zone · 30 cm', depthCm: 30, pos: [-1.05, 0.09, -0.93] as const },
-  { id: 'S-03', label: 'Probe S-03', zone: 'Subsoil · 45 cm', depthCm: 45, pos: [1.05, 0.09, 0.55] as const },
+  { id: 'S-01', label: 'Probe S-01', zone: 'Topsoil · 15 cm', depthCm: 15, pos: [-3.95, 0.09, 0.9] as const },
+  { id: 'S-02', label: 'Probe S-02', zone: 'Root Zone · 30 cm', depthCm: 30, pos: [-1.15, 0.09, -1.8] as const },
+  { id: 'S-03', label: 'Probe S-03', zone: 'Subsoil · 45 cm', depthCm: 45, pos: [2.55, 0.09, 0.9] as const },
 ];
 
 export const INITIAL_QA_MESSAGES: QAMessage[] = [

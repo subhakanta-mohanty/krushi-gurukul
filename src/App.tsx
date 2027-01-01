@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Header } from './components/Header';
 import { ClassroomViewport } from './components/ClassroomViewport';
 import { LabControlsCard } from './components/LabControlsCard';
@@ -7,6 +7,13 @@ import { ScientificLabPanel } from './components/ScientificLabPanel';
 import { ScientificOverlayOptions } from './simulation/advancedAgronomy';
 import { computeAdvancedAgronomy } from './simulation/advancedAgronomy';
 import { CaretakerPanel } from './components/CaretakerPanel';
+import { CustomControlRecipe, GuideFixActionId } from './data/guidePlaybookData';
+import {
+  fetchLiveStationWeather,
+  LiveWeatherSnapshot,
+  REAL_WORLD_STATIONS,
+  RealWorldStation,
+} from './simulation/realWorldWeather';
 import {
   CARETAKER_TASK_MAP,
   CaretakerMode,
@@ -14,6 +21,7 @@ import {
   CaretakerTaskId,
   createInitialCaretakerState,
   pickNextAutoTask,
+  PolyhouseDoorMode,
 } from './simulation/caretakerSystem';
 import { WarehousePanel } from './components/WarehousePanel';
 import {
@@ -30,6 +38,20 @@ import {
   DataAndSoilGuideView,
   FarmModelsView,
 } from './components/SecondaryViews';
+import { PhotosynthesisTopicView } from './components/PhotosynthesisTopicView';
+import { Microscope3DModal, MicroscopeSpecimenId } from './components/Microscope3DModal';
+import { SystemsLedgerView } from './components/SystemsLedgerView';
+import { ExperimentsAndRotationView } from './components/ExperimentsAndRotationView';
+import { computeExternalPhotosynthesis } from './simulation/externalPhotosynthesis';
+import {
+  BiocontrolState,
+  buildLabReportCsv,
+  CameraBookmark,
+  computeMicrogridAndEconomics,
+  computePestDiseaseMetrics,
+  DEFAULT_BIOCONTROL,
+  LabChallengeId,
+} from './simulation/farmSystemsSuite';
 import {
   FARM_MODEL_PRESETS,
   INITIAL_QA_MESSAGES,
@@ -45,6 +67,7 @@ import {
   syncInstantFluxes,
 } from './simulation/soilPhysics';
 import {
+  CameraPreset,
   ClimateMode,
   ClimateProfileId,
   ComparisonBaseline,
@@ -65,6 +88,7 @@ import {
 
 const STORAGE_KEY = 'krushi-gurukul-polyhouse-v4';
 const WAREHOUSE_STORAGE_KEY = 'krushi-gurukul-warehouse-v1';
+const BOOKMARKS_STORAGE_KEY = 'krushi-gurukul-bookmarks-v1';
 
 type CompanionTab = 'controls' | 'charts' | 'warehouse' | 'guide';
 
@@ -137,6 +161,11 @@ const DEFAULT_SIM_STATE: SimulationState = {
   showSensors: true,
   showRoots: true,
   modelId: 'polyhouse-drip',
+  stationId: REAL_WORLD_STATIONS[0].id,
+  latitude: REAL_WORLD_STATIONS[0].latitude,
+  longitude: REAL_WORLD_STATIONS[0].longitude,
+  elevationM: REAL_WORLD_STATIONS[0].elevationM,
+  useLiveWeather: false,
 };
 
 const QUICK_FARM_TABS: Array<{ id: FarmModelId; shortLabel: string }> = [
@@ -256,6 +285,20 @@ function sanitizeSimState(raw?: Partial<SimulationState>): SimulationState {
       raw?.modelId && validModels.includes(raw.modelId)
         ? raw.modelId
         : DEFAULT_SIM_STATE.modelId,
+    stationId: typeof raw?.stationId === 'string' ? raw.stationId : DEFAULT_SIM_STATE.stationId,
+    latitude:
+      typeof raw?.latitude === 'number' && raw.latitude >= -66 && raw.latitude <= 66
+        ? raw.latitude
+        : DEFAULT_SIM_STATE.latitude,
+    longitude:
+      typeof raw?.longitude === 'number' && raw.longitude >= -180 && raw.longitude <= 180
+        ? raw.longitude
+        : DEFAULT_SIM_STATE.longitude,
+    elevationM:
+      typeof raw?.elevationM === 'number' && raw.elevationM >= -100 && raw.elevationM <= 4500
+        ? raw.elevationM
+        : DEFAULT_SIM_STATE.elevationM,
+    useLiveWeather: false,
   };
 }
 
@@ -324,7 +367,60 @@ export default function App() {
     showSoilSlice: false,
     soilSliceZ: 0,
     faultMode: 'none',
+    soilOverlayMode: 'moisture',
+    showPhotosynthesisSystem: true,
+    showAirflowStreamlines: true,
+    showStickyTraps: true,
   });
+  const [biocontrol, setBiocontrol] = useState<BiocontrolState>(() => ({ ...DEFAULT_BIOCONTROL }));
+  const [projectorMode, setProjectorMode] = useState(false);
+  const [microscopeModal, setMicroscopeModal] = useState<{
+    open: boolean;
+    specimen: MicroscopeSpecimenId;
+  }>({ open: false, specimen: 'stomata' });
+  const [labSuiteTab, setLabSuiteTab] = useState<'systems' | 'experiments' | 'soil'>('systems');
+  const [cameraBookmarks, setCameraBookmarks] = useState<CameraBookmark[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(BOOKMARKS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter(
+          (b): b is CameraBookmark =>
+            Boolean(b) &&
+            typeof b === 'object' &&
+            typeof b.id === 'string' &&
+            typeof b.name === 'string' &&
+            Array.isArray(b.pos) &&
+            b.pos.length === 3 &&
+            b.pos.every((n: unknown) => typeof n === 'number' && Number.isFinite(n)) &&
+            Array.isArray(b.target) &&
+            b.target.length === 3 &&
+            b.target.every((n: unknown) => typeof n === 'number' && Number.isFinite(n)),
+        )
+        .slice(0, 12);
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    if (activeNav !== 'labs' && projectorMode) {
+      setProjectorMode(false);
+    }
+  }, [activeNav, projectorMode]);
+
+  useEffect(() => {
+    if (!projectorMode || microscopeModal.open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setProjectorMode(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [projectorMode, microscopeModal.open]);
   const [warehouseState, setWarehouseState] = useState<WarehouseState>(() => {
     try {
       const raw = window.localStorage.getItem(WAREHOUSE_STORAGE_KEY);
@@ -338,9 +434,12 @@ export default function App() {
     createInitialCaretakerState(),
   );
   const [cameraFocusRequest, setCameraFocusRequest] = useState<{
-    preset: 'isometric' | 'profile' | 'topdown' | 'interior' | 'weather' | 'warehouse' | 'warehouse-inside';
+    preset: CameraPreset;
     seq: number;
   } | null>(null);
+  const [liveWeather, setLiveWeather] = useState<LiveWeatherSnapshot | null>(null);
+  const [weatherSyncStatus, setWeatherSyncStatus] = useState<'idle' | 'loading' | 'live' | 'error'>('idle');
+  const [weatherError, setWeatherError] = useState<string | null>(null);
 
   const activePreset =
     FARM_MODEL_PRESETS.find((p) => p.id === simState.modelId) ?? FARM_MODEL_PRESETS[0];
@@ -352,10 +451,12 @@ export default function App() {
   const warehouseStateRef = useRef(warehouseState);
   const scientificOverlaysRef = useRef(scientificOverlays);
   const caretakerStateRef = useRef(caretakerState);
+  const liveWeatherRef = useRef(liveWeather);
   const caretakerLogSeqRef = useRef(2);
   warehouseStateRef.current = warehouseState;
   scientificOverlaysRef.current = scientificOverlays;
   caretakerStateRef.current = caretakerState;
+  liveWeatherRef.current = liveWeather;
   const selectedSensorRef = useRef(selectedSensor);
   const selectedPlantRef = useRef(selectedPlant);
 
@@ -365,7 +466,7 @@ export default function App() {
   selectedSensorRef.current = selectedSensor;
   selectedPlantRef.current = selectedPlant;
 
-  // Real-time 3-horizon soil water balance physics loop
+  // Real-time 1D Richards soil-water balance + FAO-56 Penman-Monteith + FvCB physics loop
   useEffect(() => {
     let lastMs = performance.now();
     const timer = window.setInterval(() => {
@@ -378,7 +479,7 @@ export default function App() {
 
       const preset = activePresetRef.current;
       setPhysics((prev) =>
-        stepSoilPhysics(prev, currentSim, dtSec, preset.emittersPerSqM),
+        stepSoilPhysics(prev, currentSim, dtSec, preset.emittersPerSqM, liveWeatherRef.current),
       );
       const dtSimHours = (dtSec * currentSim.simSpeed) / 18;
       setWarehouseState((prev) =>
@@ -396,6 +497,14 @@ export default function App() {
       // Ignore quota errors
     }
   }, [warehouseState]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(BOOKMARKS_STORAGE_KEY, JSON.stringify(cameraBookmarks));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [cameraBookmarks]);
 
   const messagesRef = useRef(messages);
   const baselineRef = useRef(baseline);
@@ -447,7 +556,7 @@ export default function App() {
     const nextState = { ...simStateRef.current, dripMode };
     setSimState(nextState);
     setPhysics((prev) =>
-      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM),
+      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, liveWeatherRef.current),
     );
   }, []);
 
@@ -458,7 +567,7 @@ export default function App() {
     };
     setSimState(nextState);
     setPhysics((prev) =>
-      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM),
+      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, liveWeatherRef.current),
     );
   }, []);
 
@@ -466,7 +575,7 @@ export default function App() {
     const nextState = { ...simStateRef.current, autoMadPct };
     setSimState(nextState);
     setPhysics((prev) =>
-      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM),
+      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, liveWeatherRef.current),
     );
   }, []);
 
@@ -474,7 +583,7 @@ export default function App() {
     const nextState = { ...simStateRef.current, fertigationMode };
     setSimState(nextState);
     setPhysics((prev) =>
-      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM),
+      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, liveWeatherRef.current),
     );
   }, []);
 
@@ -482,7 +591,7 @@ export default function App() {
     const nextState = { ...simStateRef.current, targetEc, fertigationMode: 'feed' as FertigationMode };
     setSimState(nextState);
     setPhysics((prev) =>
-      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM),
+      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, liveWeatherRef.current),
     );
   }, []);
 
@@ -494,23 +603,25 @@ export default function App() {
     const nextState = { ...simStateRef.current, climateMode: nextClimate };
     setSimState(nextState);
     setPhysics((prev) =>
-      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM),
+      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, liveWeatherRef.current),
     );
   }, []);
 
   const handleSeasonChange = useCallback((seasonId: SeasonId) => {
-    const nextState = { ...simStateRef.current, seasonId };
+    const nextState = { ...simStateRef.current, seasonId, useLiveWeather: false };
     setSimState(nextState);
+    setWeatherSyncStatus('idle');
     setPhysics((prev) =>
-      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM),
+      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, null),
     );
   }, []);
 
   const handleWeatherChange = useCallback((weatherId: WeatherId) => {
-    const nextState = { ...simStateRef.current, weatherId };
+    const nextState = { ...simStateRef.current, weatherId, useLiveWeather: false };
     setSimState(nextState);
+    setWeatherSyncStatus('idle');
     setPhysics((prev) =>
-      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM),
+      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, null),
     );
   }, []);
 
@@ -518,7 +629,7 @@ export default function App() {
     const nextState = { ...simStateRef.current, climateProfileId, autoClimate: true };
     setSimState(nextState);
     setPhysics((prev) =>
-      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM),
+      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, liveWeatherRef.current),
     );
   }, []);
 
@@ -532,9 +643,68 @@ export default function App() {
     };
     setSimState(nextState);
     setPhysics((prev) =>
-      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM),
+      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, liveWeatherRef.current),
     );
   }, []);
+
+  const handleOpen3DPhotosynthesis = useCallback(
+    (targetHour?: number) => {
+      setScientificOverlays((prev) => ({ ...prev, showPhotosynthesisSystem: true }));
+      if (targetHour !== undefined) {
+        handleScrubSolarHour(targetHour);
+      }
+      setSimState((prev) => (prev.mode === 'polyhouse' ? prev : { ...prev, mode: 'polyhouse' }));
+      setActiveNav('labs');
+      setCameraFocusRequest((prev) => ({
+        preset: 'photosynthesis',
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+    },
+    [handleScrubSolarHour],
+  );
+
+  const handleToggleBiocontrol = useCallback((key: keyof BiocontrolState) => {
+    setBiocontrol((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
+
+  const handleSaveBookmark = useCallback((bm: CameraBookmark) => {
+    setCameraBookmarks((prev) => [...prev.slice(-11), bm]);
+  }, []);
+
+  const handleDeleteBookmark = useCallback((id: string) => {
+    setCameraBookmarks((prev) => prev.filter((b) => b.id !== id));
+  }, []);
+
+  const handleExportCsvReport = useCallback(() => {
+    const curPhys = physicsRef.current;
+    const curSim = simStateRef.current;
+    const curWh = warehouseStateRef.current;
+    const maintDone = curWh.maintenance.filter((t) => t.completed).length;
+    const advNow = computeAdvancedAgronomy(
+      curPhys,
+      curSim,
+      scientificOverlaysRef.current.faultMode,
+      maintDone,
+    );
+    const extNow = computeExternalPhotosynthesis(curPhys, curSim);
+    const pestNow = computePestDiseaseMetrics(curPhys, curSim, advNow, biocontrol);
+    const microNow = computeMicrogridAndEconomics(curPhys, curSim, advNow, extNow, curWh, biocontrol);
+    const csv = buildLabReportCsv({
+      simState: curSim,
+      physics: curPhys,
+      adv: advNow,
+      extPhoto: extNow,
+      pest: pestNow,
+      microgrid: microNow,
+    });
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `krushi-gurukul-lab-report-day${Math.round(curPhys.daysAfterTransplant)}.csv`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, [biocontrol]);
 
   const handleToggleAutoClimate = useCallback(() => {
     const nextState = {
@@ -543,7 +713,7 @@ export default function App() {
     };
     setSimState(nextState);
     setPhysics((prev) =>
-      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM),
+      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, liveWeatherRef.current),
     );
   }, []);
 
@@ -588,7 +758,7 @@ export default function App() {
       };
       setSimState(nextState);
       setPhysics((prev) =>
-        syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM),
+        syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, liveWeatherRef.current),
       );
     },
     [],
@@ -640,7 +810,7 @@ export default function App() {
     const nextState = { ...simStateRef.current, flow };
     setSimState(nextState);
     setPhysics((prev) =>
-      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM),
+      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, liveWeatherRef.current),
     );
   }, []);
 
@@ -721,6 +891,8 @@ export default function App() {
     setBaseline(null);
     setSelectedSensor(null);
     setSelectedPlant(null);
+    setBiocontrol({ ...DEFAULT_BIOCONTROL });
+    setScientificOverlays((prev) => ({ ...prev, faultMode: 'none' }));
     setSelectionResetKey((k) => k + 1);
     setPhysics(
       createInitialPhysics(
@@ -739,6 +911,7 @@ export default function App() {
       if (scenario === 'heatwave') {
         const nextState: SimulationState = {
           ...cur,
+          useLiveWeather: false,
           seasonId: 'summer',
           weatherId: 'hot-wind',
           climateMode: 'midday',
@@ -748,14 +921,16 @@ export default function App() {
           isPlaying: true,
         };
         setSimState(nextState);
+        setWeatherSyncStatus('idle');
         setPhysics((prev) =>
-          syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM),
+          syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, null),
         );
       } else if (scenario === 'storm') {
         const curSimHours = physicsRef.current.simHours;
         const offset = (((14.5 - curSimHours) % 24) + 24) % 24;
         const nextState: SimulationState = {
           ...cur,
+          useLiveWeather: false,
           weatherId: 'rain',
           climateMode: 'diurnal',
           solarHourOffset: Number(offset.toFixed(2)),
@@ -765,8 +940,9 @@ export default function App() {
           isPlaying: true,
         };
         setSimState(nextState);
+        setWeatherSyncStatus('idle');
         setPhysics((prev) =>
-          syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM),
+          syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, null),
         );
       } else if (scenario === 'leaching') {
         const nextSoil: SoilTypeId = 'sandy-loam';
@@ -785,11 +961,13 @@ export default function App() {
             rebasePhysicsForSoil(prev, nextState.soilType, nextState.modelId, nextState.autoMadPct),
             nextState,
             activePresetRef.current.emittersPerSqM,
+            liveWeatherRef.current,
           ),
         );
       } else {
         const nextState: SimulationState = {
           ...cur,
+          useLiveWeather: false,
           seasonId: 'winter',
           weatherId: 'clear',
           climateMode: 'night',
@@ -799,12 +977,33 @@ export default function App() {
           isPlaying: true,
         };
         setSimState(nextState);
+        setWeatherSyncStatus('idle');
         setPhysics((prev) =>
-          syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM),
+          syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, null),
         );
       }
     },
     [],
+  );
+
+  const handleLaunchChallenge = useCallback(
+    (id: LabChallengeId) => {
+      if (id === 'heatwave-ber') {
+        handleApplyScenario('heatwave');
+        setActiveNav('labs');
+      } else if (id === 'sandy-zero-leach') {
+        handleApplyScenario('leaching');
+        setActiveNav('labs');
+      } else if (id === 'peak-photosynthesis') {
+        handleWeatherChange('clear');
+        handleOpen3DPhotosynthesis(12.25);
+      } else {
+        handleApplyScenario('storm');
+        setActiveNav('labs');
+        setCameraFocusRequest((prev) => ({ preset: 'interior', seq: (prev?.seq ?? 0) + 1 }));
+      }
+    },
+    [handleApplyScenario, handleWeatherChange, handleOpen3DPhotosynthesis],
   );
 
   const handleSendQuestion = (text: string) => {
@@ -937,6 +1136,16 @@ export default function App() {
     }));
   }, []);
 
+  const handleCaretakerManualMove = useCallback(() => {
+    setCaretakerState((prev) => ({
+      ...prev,
+      activeTaskId: 'idle',
+      phase: 'idle',
+      taskProgress: 0,
+      lastAction: 'Walking manually (WASD / Arrow keys)',
+    }));
+  }, []);
+
   const handleCaretakerTaskComplete = useCallback(
     (taskId: Exclude<CaretakerTaskId, 'idle'>) => {
       const def = CARETAKER_TASK_MAP.get(taskId);
@@ -946,8 +1155,22 @@ export default function App() {
       const curFault = scientificOverlaysRef.current.faultMode;
       let note = def?.effectSummary ?? 'Completed task';
 
-      // Execute REAL system effects on the polyhouse, soil, faults & FPO cold room
-      if (taskId === 'drip-flush') {
+      // Execute REAL system effects on every polyhouse, fertigation, IPM, climate & FPO subsystem
+      if (taskId === 'footbath') {
+        setWarehouseState((prev) => ({
+          ...prev,
+          maintenance: prev.maintenance.map((t) =>
+            t.id === 'footbath' ? { ...t, completed: true } : t,
+          ),
+        }));
+      } else if (taskId === 'ipm-scout') {
+        setWarehouseState((prev) => ({
+          ...prev,
+          maintenance: prev.maintenance.map((t) =>
+            t.id === 'ipm-scout' ? { ...t, completed: true } : t,
+          ),
+        }));
+      } else if (taskId === 'drip-flush') {
         setWarehouseState((prev) => ({
           ...prev,
           maintenance: prev.maintenance.map((t) =>
@@ -956,7 +1179,10 @@ export default function App() {
         }));
         if (curFault === 'clogged-emitter' || curFault === 'low-pressure') {
           setScientificOverlays((prev) => ({ ...prev, faultMode: 'none' }));
-          note = 'Cleared line clog & restored normal pressure';
+          note = 'Cleared line clog & restored manifold pressure';
+        } else if (curSim.dripMode === 'off' && curPhys.healthState === 'DRY STRESS') {
+          handleDripModeChange('auto');
+          note = 'Detected dry root-zone — switched drip back to AUTO';
         }
       } else if (taskId === 'calibrate') {
         setWarehouseState((prev) => ({
@@ -971,6 +1197,9 @@ export default function App() {
         } else if (curPhys.ecDsM > 3.0) {
           handleFertigationModeChange('flush');
           note = `High EC (${curPhys.ecDsM.toFixed(1)}) — triggered pure-water salt flush`;
+        } else if (curSim.fertigationMode === 'flush' && curPhys.ecDsM <= 2.1) {
+          handleFertigationModeChange('auto');
+          note = 'EC normalized — restored stage-auto fertigation';
         }
       } else if (taskId === 'prune') {
         setWarehouseState((prev) => ({
@@ -989,16 +1218,41 @@ export default function App() {
         if (curFault === 'fan-failure') {
           setScientificOverlays((prev) => ({ ...prev, faultMode: 'none' }));
           note = 'Reset exhaust fan breaker & rinsed cooling pad';
+        } else if (!curSim.autoClimate && curPhys.climate.tempC > 31) {
+          handleToggleAutoClimate();
+          note = `Hot canopy (${curPhys.climate.tempC.toFixed(1)}°C) — engaged Auto Climate`;
         }
       } else if (taskId === 'harvest') {
         const cropName = activePresetRef.current.cropType.split('(')[0].trim();
-        setWarehouseState((prev) => harvestTomatoBatch(prev, curPhys, cropName));
+        const maintDone = curWh.maintenance.filter((t) => t.completed).length;
+        const advNow = computeAdvancedAgronomy(curPhys, curSim, curFault, maintDone);
+        setWarehouseState((prev) => {
+          const harvested = harvestTomatoBatch(
+            prev,
+            curPhys,
+            cropName,
+            advNow.brixDeg,
+            advNow.berRiskPct,
+          );
+          if (harvested.targetTempC < 10 || harvested.targetTempC > 16) {
+            return applyAutoSetup(harvested);
+          }
+          return harvested;
+        });
         note = `Harvested ${cropName} crate → FPO Cold Storage`;
       } else if (taskId === 'cistern-refill') {
         handleRefillCistern();
         note = 'Topped up rainwater cistern reserve';
       } else if (taskId === 'pollination') {
-        note = `PAR ${Math.round(curPhys.climate.parUmol)} µmol · hive active`;
+        if (!curSim.autoClimate && curPhys.climate.rhPct > 78 && !curSim.hafOverride) {
+          handleToggleHaf();
+          note = `High RH (${Math.round(curPhys.climate.rhPct)}%) — started HAF fans for pollination`;
+        } else if (!curSim.autoClimate && curPhys.climate.parUmol < 140 && !curSim.growLightOverride) {
+          handleToggleGrowLight();
+          note = `Low PAR (${Math.round(curPhys.climate.parUmol)} µmol) — switched on grow LEDs`;
+        } else {
+          note = `PAR ${Math.round(curPhys.climate.parUmol)} µmol · bumblebee hive active`;
+        }
       } else if (taskId === 'weather-pond') {
         note = `Solar ${Math.round(curPhys.climate.solarWm2)} W/m² · rain ${curPhys.climate.rainMmHr.toFixed(1)} mm/h`;
       }
@@ -1020,9 +1274,19 @@ export default function App() {
         ].slice(0, 6);
 
         if (prev.mode === 'auto') {
-          const maintDone = curWh.maintenance.filter((t) => t.completed).length;
+          const updatedMaint = curWh.maintenance.map((t) =>
+            t.id === taskId ? { ...t, completed: true } : t,
+          );
+          const maintDone = updatedMaint.filter((t) => t.completed).length;
           const adv = computeAdvancedAgronomy(curPhys, curSim, curFault, maintDone);
-          const nextTask = pickNextAutoTask(curPhys, curSim, curWh, adv, curFault, taskId);
+          const nextTask = pickNextAutoTask(
+            curPhys,
+            curSim,
+            { ...curWh, maintenance: updatedMaint },
+            adv,
+            curFault,
+            taskId,
+          );
           return {
             ...prev,
             activeTaskId: nextTask,
@@ -1044,7 +1308,277 @@ export default function App() {
         };
       });
     },
-    [handleFertigationModeChange, handleRefillCistern],
+    [
+      handleDripModeChange,
+      handleFertigationModeChange,
+      handleRefillCistern,
+      handleToggleAutoClimate,
+      handleToggleGrowLight,
+      handleToggleHaf,
+    ],
+  );
+
+  const handleCaretakerDoorModeChange = useCallback((doorMode: PolyhouseDoorMode) => {
+    setCaretakerState((prev) => ({
+      ...prev,
+      doorMode,
+      lastAction:
+        doorMode === 'auto'
+          ? 'Polyhouse doors set to Auto proximity airlock'
+          : doorMode === 'open'
+            ? 'Front double doors & rear service door held open'
+            : 'Polyhouse doors locked closed for biosecurity seal',
+    }));
+  }, []);
+
+  const syncStationLiveWeather = useCallback(async (station: RealWorldStation) => {
+    setWeatherSyncStatus('loading');
+    setWeatherError(null);
+    try {
+      const fetched = await fetchLiveStationWeather(station);
+      setLiveWeather(fetched);
+      liveWeatherRef.current = fetched;
+      setWeatherSyncStatus('live');
+
+      const curSimHours = physicsRef.current.simHours;
+      const offset = (((fetched.localSolarHour - curSimHours) % 24) + 24) % 24;
+      const nextState: SimulationState = {
+        ...simStateRef.current,
+        stationId: station.id,
+        latitude: fetched.latitude,
+        longitude: fetched.longitude,
+        elevationM: fetched.elevationM,
+        useLiveWeather: true,
+        climateMode: 'diurnal',
+        solarHourOffset: Number(offset.toFixed(2)),
+      };
+      setSimState(nextState);
+      setPhysics((prev) =>
+        syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, fetched),
+      );
+    } catch (err) {
+      setWeatherSyncStatus('error');
+      setWeatherError(
+        err instanceof Error ? `WMO sync failed: ${err.message}` : 'WMO live weather unreachable',
+      );
+    }
+  }, []);
+
+  const handleSelectStation = useCallback(
+    (stationId: string) => {
+      const station =
+        REAL_WORLD_STATIONS.find((s) => s.id === stationId) ?? REAL_WORLD_STATIONS[0];
+      if (simStateRef.current.useLiveWeather) {
+        void syncStationLiveWeather(station);
+        return;
+      }
+      const nextState: SimulationState = {
+        ...simStateRef.current,
+        stationId: station.id,
+        latitude: station.latitude,
+        longitude: station.longitude,
+        elevationM: station.elevationM,
+        useLiveWeather: false,
+      };
+      setSimState(nextState);
+      setPhysics((prev) =>
+        syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, null),
+      );
+    },
+    [syncStationLiveWeather],
+  );
+
+  const handleToggleLiveWeather = useCallback(() => {
+    const cur = simStateRef.current;
+    if (cur.useLiveWeather) {
+      const nextState: SimulationState = { ...cur, useLiveWeather: false };
+      setSimState(nextState);
+      setWeatherSyncStatus('idle');
+      setWeatherError(null);
+      setPhysics((prev) =>
+        syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, null),
+      );
+      return;
+    }
+    const presetStation = REAL_WORLD_STATIONS.find((s) => s.id === cur.stationId);
+    const targetStation: RealWorldStation = presetStation ?? {
+      id: cur.stationId ?? 'custom',
+      name: `Custom Site (${(cur.latitude ?? 20).toFixed(2)}°, ${(cur.longitude ?? 73.8).toFixed(2)}°)`,
+      region: 'Custom Coordinates',
+      latitude: cur.latitude ?? 19.9975,
+      longitude: cur.longitude ?? 73.7898,
+      elevationM: cur.elevationM ?? 300,
+      climateNote: 'Custom geographic coordinates',
+    };
+    void syncStationLiveWeather(targetStation);
+  }, [syncStationLiveWeather]);
+
+  const handleRefreshLiveWeather = useCallback(() => {
+    const cur = simStateRef.current;
+    const presetStation = REAL_WORLD_STATIONS.find((s) => s.id === cur.stationId);
+    const targetStation: RealWorldStation = presetStation ?? {
+      id: cur.stationId ?? 'custom',
+      name: liveWeatherRef.current?.stationName ?? 'Custom Site',
+      region: 'Custom Coordinates',
+      latitude: cur.latitude ?? 19.9975,
+      longitude: cur.longitude ?? 73.7898,
+      elevationM: cur.elevationM ?? 300,
+      climateNote: 'Custom geographic coordinates',
+    };
+    void syncStationLiveWeather(targetStation);
+  }, [syncStationLiveWeather]);
+
+  const handleApplyCustomCoords = useCallback(
+    (lat: number, lon: number, label: string) => {
+      const customStation: RealWorldStation = {
+        id: 'custom',
+        name: label,
+        region: 'Custom Coordinates',
+        latitude: lat,
+        longitude: lon,
+        elevationM: 250,
+        climateNote: 'User-entered geographic site',
+      };
+      void syncStationLiveWeather(customStation);
+    },
+    [syncStationLiveWeather],
+  );
+
+  const liveAdvMetrics = useMemo(() => {
+    const maintDone = warehouseState.maintenance.filter((t) => t.completed).length;
+    return computeAdvancedAgronomy(physics, simState, scientificOverlays.faultMode, maintDone);
+  }, [physics, simState, scientificOverlays.faultMode, warehouseState.maintenance]);
+
+  const handleApplyRecipe = useCallback((recipe: CustomControlRecipe) => {
+    const nextState: SimulationState = {
+      ...simStateRef.current,
+      dripMode: recipe.dripMode,
+      pulseIrrigation: recipe.pulseIrrigation,
+      autoMadPct: recipe.autoMadPct,
+      flow: recipe.flow,
+      fertigationMode: recipe.fertigationMode,
+      targetEc: recipe.targetEc,
+      autoClimate: recipe.autoClimate,
+      ventOverride: recipe.ventOverride,
+      shadeOverride: recipe.shadeOverride,
+      fanOverride: recipe.fanOverride,
+      foggerOverride: recipe.foggerOverride,
+      growLightOverride: recipe.growLightOverride,
+      hafOverride: recipe.hafOverride,
+      co2Override: recipe.co2Override,
+    };
+    setSimState(nextState);
+    setPhysics((prev) =>
+      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, liveWeatherRef.current),
+    );
+  }, []);
+
+  const handleOptimizeForStage = useCallback(() => {
+    const cur = simStateRef.current;
+    const isHydro = cur.modelId === 'hydroponic-nft';
+    const nextState: SimulationState = {
+      ...cur,
+      dripMode: isHydro ? 'on' : 'auto',
+      pulseIrrigation: !isHydro,
+      autoMadPct: 45,
+      flow: activePresetRef.current.defaultFlow,
+      fertigationMode: 'auto',
+      autoClimate: true,
+      climateProfileId: 'balanced',
+      ventOverride: false,
+      shadeOverride: false,
+      fanOverride: false,
+      foggerOverride: false,
+      growLightOverride: false,
+      hafOverride: false,
+      co2Override: false,
+    };
+    setSimState(nextState);
+    setPhysics((prev) =>
+      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, liveWeatherRef.current),
+    );
+  }, []);
+
+  const handleGuideAction = useCallback(
+    (actionId: GuideFixActionId) => {
+      switch (actionId) {
+        case 'enable-pulse': {
+          const nextState: SimulationState = {
+            ...simStateRef.current,
+            dripMode: 'auto',
+            pulseIrrigation: true,
+          };
+          setSimState(nextState);
+          setPhysics((prev) =>
+            syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, liveWeatherRef.current),
+          );
+          break;
+        }
+        case 'start-flush':
+          handleFertigationModeChange('flush');
+          break;
+        case 'optimize-climate': {
+          const nextState: SimulationState = {
+            ...simStateRef.current,
+            autoClimate: true,
+            climateProfileId: 'balanced',
+          };
+          setSimState(nextState);
+          setPhysics((prev) =>
+            syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, liveWeatherRef.current),
+          );
+          break;
+        }
+        case 'refill-cistern':
+          handleRefillCistern();
+          break;
+        case 'optimize-warehouse':
+          setWarehouseState((prev) => applyAutoSetup(prev));
+          break;
+        case 'dispatch-prune':
+          handleCaretakerDispatch('prune');
+          break;
+        case 'dispatch-flush':
+          handleCaretakerDispatch('drip-flush');
+          break;
+        case 'focus-roots':
+          setSimState((prev) => ({ ...prev, mode: 'soil', showRoots: true }));
+          setCameraFocusRequest((prev) => ({ preset: 'profile', seq: (prev?.seq ?? 0) + 1 }));
+          break;
+        case 'focus-macro':
+          setSimState((prev) => ({ ...prev, mode: 'polyhouse' }));
+          setCameraFocusRequest((prev) => ({ preset: 'crop-macro', seq: (prev?.seq ?? 0) + 1 }));
+          break;
+        case 'focus-warehouse':
+          setCameraFocusRequest((prev) => ({
+            preset: 'warehouse-inside',
+            seq: (prev?.seq ?? 0) + 1,
+          }));
+          setCompanionTab('warehouse');
+          break;
+        case 'toggle-pipe-psi':
+          setScientificOverlays((prev) => ({ ...prev, showPipePressure: !prev.showPipePressure }));
+          break;
+        case 'toggle-thermal':
+          setScientificOverlays((prev) => ({
+            ...prev,
+            showThermalRibbon: !prev.showThermalRibbon,
+          }));
+          break;
+        case 'apply-heatwave':
+          handleApplyScenario('heatwave');
+          break;
+        case 'apply-leaching':
+          handleApplyScenario('leaching');
+          break;
+      }
+    },
+    [
+      handleApplyScenario,
+      handleCaretakerDispatch,
+      handleFertigationModeChange,
+      handleRefillCistern,
+    ],
   );
 
   const renderCompanionBody = () => (
@@ -1052,7 +1586,7 @@ export default function App() {
       <div
         role="tablist"
         aria-label="Lab companion panels"
-        className="grid grid-cols-4 gap-1 p-1 rounded-md bg-light-surface-container-low shrink-0"
+        className="ui-segment grid grid-cols-4 gap-1 shrink-0"
       >
         {COMPANION_TABS.map((tab) => {
           const active = companionTab === tab.id;
@@ -1063,10 +1597,8 @@ export default function App() {
               role="tab"
               aria-selected={active}
               onClick={() => setCompanionTab(tab.id)}
-              className={`py-1.5 rounded-sm font-label text-label-md transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
-                active
-                  ? 'bg-light-primary text-light-on-primary'
-                  : 'text-light-on-surface-variant hover:text-light-on-surface'
+              className={`ui-btn py-1.5 text-label-md ${
+                active ? 'ui-btn-primary' : 'ui-btn-ghost'
               }`}
             >
               {tab.label}
@@ -1081,19 +1613,34 @@ export default function App() {
           messages={messages}
           onSendQuestion={handleSendQuestion}
           onClearMessages={handleClearMessages}
+          simState={simState}
+          physics={physics}
+          advMetrics={liveAdvMetrics}
+          warehouse={warehouseState}
+          onRunAction={handleGuideAction}
         />
       ) : companionTab === 'warehouse' ? (
         <WarehousePanel
           physics={physics}
           warehouse={warehouseState}
           cropName={activePreset.cropType.split('(')[0].trim()}
+          brixDeg={liveAdvMetrics.brixDeg}
+          berRiskPct={liveAdvMetrics.berRiskPct}
           onHarvest={() =>
             setWarehouseState((prev) =>
-              harvestTomatoBatch(prev, physics, activePreset.cropType.split('(')[0].trim()),
+              harvestTomatoBatch(
+                prev,
+                physics,
+                activePreset.cropType.split('(')[0].trim(),
+                liveAdvMetrics.brixDeg,
+                liveAdvMetrics.berRiskPct,
+              ),
             )
           }
           onDispatch={(batchId) =>
-            setWarehouseState((prev) => dispatchBatch(prev, batchId))
+            setWarehouseState((prev) =>
+              dispatchBatch(prev, batchId, Math.round(physics.daysAfterTransplant)),
+            )
           }
           onToggleTask={(taskId) =>
             setWarehouseState((prev) => ({
@@ -1130,6 +1677,12 @@ export default function App() {
               seq: (prev?.seq ?? 0) + 1,
             }))
           }
+          onFocusLoadingBay={() =>
+            setCameraFocusRequest((prev) => ({
+              preset: 'warehouse',
+              seq: (prev?.seq ?? 0) + 1,
+            }))
+          }
         />
       ) : (
         <LabControlsCard
@@ -1157,6 +1710,16 @@ export default function App() {
           }
           onApplyScenario={handleApplyScenario}
           onResetLab={handleResetLab}
+          onToggleAutoClimate={handleToggleAutoClimate}
+          onToggleVent={handleToggleVent}
+          onToggleShade={handleToggleShade}
+          onToggleFan={handleToggleFan}
+          onToggleFogger={handleToggleFogger}
+          onToggleGrowLight={handleToggleGrowLight}
+          onToggleHaf={handleToggleHaf}
+          onToggleCo2={handleToggleCo2}
+          onApplyRecipe={handleApplyRecipe}
+          onOptimizeForStage={handleOptimizeForStage}
         />
       )}
       {companionTab !== 'guide' && companionTab !== 'warehouse' && (
@@ -1166,12 +1729,26 @@ export default function App() {
           overlays={scientificOverlays}
           maintenanceCompletedCount={warehouseState.maintenance.filter((t) => t.completed).length}
           onChange={setScientificOverlays}
+          liveWeather={liveWeather}
+          weatherSyncStatus={weatherSyncStatus}
+          weatherError={weatherError}
+          onSelectStation={handleSelectStation}
+          onToggleLiveWeather={handleToggleLiveWeather}
+          onRefreshLiveWeather={handleRefreshLiveWeather}
+          onApplyCustomCoords={handleApplyCustomCoords}
+          onFocusPhotosynthesis3D={() => handleOpen3DPhotosynthesis()}
+          onOpenPhotosynthesisTopic={() => setActiveNav('photosynthesis')}
+          onOpenLabSuite={(tab) => {
+            setLabSuiteTab(tab);
+            setActiveNav('guide');
+          }}
         />
       )}
       {companionTab !== 'guide' && (
         <CaretakerPanel
           caretaker={caretakerState}
           onModeChange={handleCaretakerModeChange}
+          onDoorModeChange={handleCaretakerDoorModeChange}
           onDispatchTask={handleCaretakerDispatch}
           onStopTask={handleCaretakerStop}
           onToggleFollow={() => handleCaretakerFollowToggle()}
@@ -1182,167 +1759,187 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-light-surface text-light-on-surface">
-      <Header
-        activeNav={activeNav}
-        onSelectNav={setActiveNav}
-        onResetLab={handleResetLab}
-      />
+      {!projectorMode && (
+        <Header
+          activeNav={activeNav}
+          onSelectNav={setActiveNav}
+          onResetLab={handleResetLab}
+        />
+      )}
 
-      <main className="flex-1 max-w-[1520px] w-full mx-auto px-page-margin py-3.5 flex flex-col gap-3.5">
+      <main
+        className={
+          projectorMode
+            ? 'flex-1 w-full px-2 py-2 flex flex-col gap-2'
+            : 'flex-1 max-w-[1840px] w-full mx-auto px-3 sm:px-5 py-2.5 flex flex-col gap-2.5'
+        }
+      >
         {/* Keep 3D Lab mounted across tab switches so WebGL context and camera state persist */}
-        <div className={activeNav === 'labs' ? 'flex flex-col gap-3.5' : 'hidden'}>
-          {/* Calm Workspace Header + Farm Setup Switcher */}
-          <section className="flex flex-wrap items-end justify-between gap-3 pb-2.5 border-b border-light-outline-variant">
-            <div className="flex flex-col gap-0.5">
-              <div className="flex flex-wrap items-center gap-2 font-body text-body-md text-light-on-surface-variant tabular-nums">
-                <span>{activePreset.cropType.split('(')[0].trim()}</span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  Day {Math.round(physics.daysAfterTransplant)} of {calendar.cycleDays}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="text-light-primary">{physics.cropStageLabel}</span>
+        <div className={activeNav === 'labs' ? 'flex flex-col gap-2.5' : 'hidden'}>
+          {/* Compact Single-Row Workspace Header + Farm Setup Switcher (hidden in Projector Mode) */}
+          {!projectorMode && (
+            <section className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-light-outline-variant/80">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 min-w-0">
+                <h1 className="font-headline text-title-lg sm:text-[22px] sm:leading-tight text-light-on-surface text-balance">
+                  {activePreset.title}
+                </h1>
+                <div className="flex flex-wrap items-center gap-1.5 font-body text-body-md text-light-on-surface-variant tabular-nums">
+                  <span>{activePreset.cropType.split('(')[0].trim()}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Day {Math.round(physics.daysAfterTransplant)} of {calendar.cycleDays}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-light-primary">{physics.cropStageLabel}</span>
+                  {physics.climate.stationName && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className={physics.climate.isLiveWeather ? 'text-light-primary font-mono text-[11px]' : 'font-mono text-[11px]'}>
+                        {physics.climate.stationName}
+                        {physics.climate.isLiveWeather ? ' (Live WMO)' : ''}
+                      </span>
+                    </>
+                  )}
+                </div>
               </div>
-              <h1 className="font-headline text-headline-md lg:text-[26px] lg:leading-tight text-light-on-surface text-balance">
-                {activePreset.title}
-              </h1>
-            </div>
 
-            <div
-              role="group"
-              aria-label="Switch farm setup"
-              className="inline-flex flex-wrap items-center rounded-md border border-light-outline-variant bg-light-surface-container-low p-1 gap-1"
-            >
-              {QUICK_FARM_TABS.map((tab) => {
-                const active = simState.modelId === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => handleSelectModel(tab.id)}
-                    className={`px-3 py-1 rounded-sm font-label text-label-md transition-colors duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer ${
-                      active
-                        ? 'bg-light-primary text-light-on-primary'
-                        : 'text-light-on-surface-variant hover:text-light-on-surface'
-                    }`}
-                  >
-                    {tab.shortLabel}
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* Balanced Two-Zone Lab: Interactive 3D Viewport + Sticky/Slide-over Companion Deck */}
-          <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-            {isExpandedView ? (
-              <div className="relative lg:col-span-12 flex flex-col gap-3">
-                <ClassroomViewport
-                  simState={simState}
-                  physics={physics}
-                  isVisible={activeNav === 'labs'}
-                  isExpanded={isExpandedView}
-                  onToggleExpand={() => setIsExpandedView((v) => !v)}
-                  showExpandedDrawer={showExpandedDrawer}
-                  onToggleExpandedDrawer={() => setShowExpandedDrawer((v) => !v)}
-                  onModeChange={handleModeChange}
-                  onTogglePlay={handleTogglePlay}
-                  onSpeedChange={handleSpeedChange}
-                  onClimateModeChange={handleClimateModeChange}
-                  onWeatherChange={handleWeatherChange}
-                  onClimateProfileChange={handleClimateProfileChange}
-                  onScrubSolarHour={handleScrubSolarHour}
-                  onAdvanceDays={handleAdvanceDays}
-                  onScrubCropDay={handleScrubCropDay}
-                  onToggleAutoClimate={handleToggleAutoClimate}
-                  onToggleVent={handleToggleVent}
-                  onToggleShade={handleToggleShade}
-                  onToggleFan={handleToggleFan}
-                  onToggleFogger={handleToggleFogger}
-                  onToggleGrowLight={handleToggleGrowLight}
-                  onToggleHaf={handleToggleHaf}
-                  onToggleCo2={handleToggleCo2}
-                  onOpenPlan={() => setActiveNav('plan')}
-                  selectionResetKey={selectionResetKey}
-                  scientificOverlays={scientificOverlays}
-                  warehouseState={warehouseState}
-                  onWarehousePatch={(partial) =>
-                    setWarehouseState((prev) => ({ ...prev, ...partial }))
-                  }
-                  onWarehouseAutoSetup={() => setWarehouseState((prev) => applyAutoSetup(prev))}
-                  caretakerState={caretakerState}
-                  onCaretakerPhase={handleCaretakerPhase}
-                  onCaretakerTaskComplete={handleCaretakerTaskComplete}
-                  onCaretakerFollowToggle={handleCaretakerFollowToggle}
-                  cameraFocusRequest={cameraFocusRequest}
-                  onSensorChange={setSelectedSensor}
-                  onPlantChange={setSelectedPlant}
-                />
-
-                {showExpandedDrawer && (
-                  <aside
-                    aria-label="Live control drawer"
-                    className="lg:absolute lg:top-16 lg:right-5 lg:bottom-16 lg:w-[336px] lg:z-20 p-4 rounded bg-light-surface-container-lowest/95 lg:backdrop-blur-sm border border-light-outline-variant shadow-xl flex flex-col gap-3 lg:overflow-y-auto agri-scroll"
-                  >
-                    {renderCompanionBody()}
+              <div
+                role="group"
+                aria-label="Switch farm setup"
+                className="ui-segment inline-flex flex-wrap items-center gap-1"
+              >
+                {QUICK_FARM_TABS.map((tab) => {
+                  const active = simState.modelId === tab.id;
+                  return (
                     <button
+                      key={tab.id}
                       type="button"
-                      onClick={() => setShowExpandedDrawer(false)}
-                      className="self-end font-label text-label-sm text-light-on-surface-variant hover:text-light-primary cursor-pointer whitespace-nowrap shrink-0 pt-1"
+                      aria-pressed={active}
+                      onClick={() => handleSelectModel(tab.id)}
+                      className={`ui-btn px-3 py-1 text-label-md ${
+                        active ? 'ui-btn-primary' : 'ui-btn-ghost'
+                      }`}
                     >
-                      Hide panel
+                      {tab.shortLabel}
                     </button>
-                  </aside>
-                )}
+                  );
+                })}
               </div>
-            ) : (
-              <>
-                <ClassroomViewport
-                  simState={simState}
-                  physics={physics}
-                  isVisible={activeNav === 'labs'}
-                  isExpanded={isExpandedView}
-                  onToggleExpand={() => setIsExpandedView((v) => !v)}
-                  showExpandedDrawer={showExpandedDrawer}
-                  onToggleExpandedDrawer={() => setShowExpandedDrawer((v) => !v)}
-                  onModeChange={handleModeChange}
-                  onTogglePlay={handleTogglePlay}
-                  onSpeedChange={handleSpeedChange}
-                  onClimateModeChange={handleClimateModeChange}
-                  onWeatherChange={handleWeatherChange}
-                  onClimateProfileChange={handleClimateProfileChange}
-                  onScrubSolarHour={handleScrubSolarHour}
-                  onAdvanceDays={handleAdvanceDays}
-                  onScrubCropDay={handleScrubCropDay}
-                  onToggleAutoClimate={handleToggleAutoClimate}
-                  onToggleVent={handleToggleVent}
-                  onToggleShade={handleToggleShade}
-                  onToggleFan={handleToggleFan}
-                  onToggleFogger={handleToggleFogger}
-                  onToggleGrowLight={handleToggleGrowLight}
-                  onToggleHaf={handleToggleHaf}
-                  onToggleCo2={handleToggleCo2}
-                  onOpenPlan={() => setActiveNav('plan')}
-                  selectionResetKey={selectionResetKey}
-                  scientificOverlays={scientificOverlays}
-                  warehouseState={warehouseState}
-                  onWarehousePatch={(partial) =>
-                    setWarehouseState((prev) => ({ ...prev, ...partial }))
-                  }
-                  onWarehouseAutoSetup={() => setWarehouseState((prev) => applyAutoSetup(prev))}
-                  cameraFocusRequest={cameraFocusRequest}
-                  onSensorChange={setSelectedSensor}
-                  onPlantChange={setSelectedPlant}
-                />
+            </section>
+          )}
 
-                <aside className="lg:col-span-4 xl:col-span-3 lg:sticky lg:top-3 lg:max-h-[calc(100vh-124px)] lg:overflow-y-auto agri-scroll p-4 rounded bg-light-surface-container-lowest border border-light-outline-variant flex flex-col gap-3.5">
+          {/* Spacious Two-Zone Lab: Single Persistent 3D Viewport (never remounts WebGL on Expand/Projector toggle) */}
+          <section
+            className={
+              isExpandedView || projectorMode
+                ? 'relative flex flex-col gap-3'
+                : 'grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_316px] xl:grid-cols-[minmax(0,1fr)_336px] gap-3 items-start'
+            }
+          >
+            <ClassroomViewport
+              simState={simState}
+              physics={physics}
+              isVisible={activeNav === 'labs'}
+              isExpanded={isExpandedView || projectorMode}
+              onToggleExpand={() => {
+                if (projectorMode) {
+                  setProjectorMode(false);
+                  return;
+                }
+                setIsExpandedView((v) => !v);
+              }}
+              showExpandedDrawer={projectorMode ? false : showExpandedDrawer}
+              onToggleExpandedDrawer={
+                projectorMode ? undefined : () => setShowExpandedDrawer((v) => !v)
+              }
+              onModeChange={handleModeChange}
+              onTogglePlay={handleTogglePlay}
+              onSpeedChange={handleSpeedChange}
+              onClimateModeChange={handleClimateModeChange}
+              onWeatherChange={handleWeatherChange}
+              onClimateProfileChange={handleClimateProfileChange}
+              onScrubSolarHour={handleScrubSolarHour}
+              onAdvanceDays={handleAdvanceDays}
+              onScrubCropDay={handleScrubCropDay}
+              onToggleAutoClimate={handleToggleAutoClimate}
+              onToggleVent={handleToggleVent}
+              onToggleShade={handleToggleShade}
+              onToggleFan={handleToggleFan}
+              onToggleFogger={handleToggleFogger}
+              onToggleGrowLight={handleToggleGrowLight}
+              onToggleHaf={handleToggleHaf}
+              onToggleCo2={handleToggleCo2}
+              onOpenPlan={() => setActiveNav('plan')}
+              selectionResetKey={selectionResetKey}
+              scientificOverlays={scientificOverlays}
+              warehouseState={warehouseState}
+              onWarehousePatch={(partial) =>
+                setWarehouseState((prev) => ({ ...prev, ...partial }))
+              }
+              onWarehouseAutoSetup={() => setWarehouseState((prev) => applyAutoSetup(prev))}
+              caretakerState={caretakerState}
+              onCaretakerPhase={handleCaretakerPhase}
+              onCaretakerTaskComplete={handleCaretakerTaskComplete}
+              onCaretakerManualMove={handleCaretakerManualMove}
+              onCaretakerFollowToggle={handleCaretakerFollowToggle}
+              cameraFocusRequest={cameraFocusRequest}
+              onSensorChange={setSelectedSensor}
+              onPlantChange={setSelectedPlant}
+              biocontrol={biocontrol}
+              projectorMode={projectorMode}
+              onToggleProjectorMode={() => setProjectorMode((v) => !v)}
+              onOpenMicroscope={(specimen = 'stomata') =>
+                setMicroscopeModal({ open: true, specimen })
+              }
+              onExportCsvReport={handleExportCsvReport}
+              cameraBookmarks={cameraBookmarks}
+              onSaveBookmark={handleSaveBookmark}
+              onDeleteBookmark={handleDeleteBookmark}
+            />
+
+            {isExpandedView || projectorMode ? (
+              !projectorMode && showExpandedDrawer && (
+                <aside
+                  aria-label="Live control drawer"
+                  className="lg:absolute lg:top-14 lg:right-4 lg:bottom-20 lg:w-[340px] lg:z-20 p-3.5 rounded-lg bg-light-surface-container-lowest/95 lg:backdrop-blur-md border border-light-outline-variant shadow-2xl flex flex-col gap-3 lg:overflow-y-auto agri-scroll"
+                >
                   {renderCompanionBody()}
+                  <button
+                    type="button"
+                    onClick={() => setShowExpandedDrawer(false)}
+                    className="ui-btn ui-btn-surface self-end px-2.5 py-1 text-label-sm"
+                  >
+                    Hide Panel
+                  </button>
                 </aside>
-              </>
+              )
+            ) : (
+              <aside className="lg:sticky lg:top-2.5 lg:max-h-[calc(100vh-106px)] lg:overflow-y-auto agri-scroll p-3.5 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/90 shadow-lg flex flex-col gap-3">
+                {renderCompanionBody()}
+              </aside>
             )}
           </section>
         </div>
+
+        {activeNav === 'photosynthesis' && (
+          <PhotosynthesisTopicView
+            simState={simState}
+            physics={physics}
+            showPhotosynthesis3D={scientificOverlays.showPhotosynthesisSystem !== false}
+            onTogglePhotosynthesis3D={() =>
+              setScientificOverlays((prev) => ({
+                ...prev,
+                showPhotosynthesisSystem: prev.showPhotosynthesisSystem === false,
+              }))
+            }
+            onScrubSolarHour={handleScrubSolarHour}
+            onTogglePlay={handleTogglePlay}
+            onSpeedChange={handleSpeedChange}
+            onWeatherChange={handleWeatherChange}
+            onOpen3DPhotosynthesis={handleOpen3DPhotosynthesis}
+            onOpenMicroscope={() => setMicroscopeModal({ open: true, specimen: 'chloroplast' })}
+          />
+        )}
 
         {activeNav === 'plan' && (
           <CultivationPlanView
@@ -1355,13 +1952,88 @@ export default function App() {
         )}
 
         {activeNav === 'guide' && (
-          <DataAndSoilGuideView
-            simState={simState}
-            physics={physics}
-            activePreset={activePreset}
-            onSoilChange={handleSoilChange}
-            onOpenLab={() => setActiveNav('labs')}
-          />
+          <div className="flex flex-col gap-4 pb-6">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-light-outline-variant">
+              <div className="ui-segment inline-flex flex-wrap items-center gap-1" role="tablist" aria-label="Lab Suite modules">
+                {(
+                  [
+                    { id: 'systems', label: 'IPM, Microgrid & ROI' },
+                    { id: 'experiments', label: 'Challenges, A/B & 365-Day' },
+                    { id: 'soil', label: 'Soil & Data Reference' },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={labSuiteTab === t.id}
+                    onClick={() => setLabSuiteTab(t.id)}
+                    className={`ui-btn px-3 py-1.5 text-label-md ${
+                      labSuiteTab === t.id ? 'ui-btn-primary' : 'ui-btn-ghost'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMicroscopeModal({ open: true, specimen: 'root-hair' })}
+                  className="ui-btn ui-btn-surface px-3 py-1 text-label-sm text-light-primary"
+                >
+                  3D Microscope
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportCsvReport}
+                  className="ui-btn ui-btn-surface px-3 py-1 text-label-sm"
+                >
+                  Export CSV Report
+                </button>
+              </div>
+            </div>
+
+            {labSuiteTab === 'systems' && (
+              <SystemsLedgerView
+                simState={simState}
+                physics={physics}
+                adv={liveAdvMetrics}
+                warehouseState={warehouseState}
+                biocontrol={biocontrol}
+                onToggleBiocontrol={handleToggleBiocontrol}
+                onInspectInterior3D={() => {
+                  setActiveNav('labs');
+                  setCameraFocusRequest((prev) => ({
+                    preset: 'interior',
+                    seq: (prev?.seq ?? 0) + 1,
+                  }));
+                }}
+                onOpenMicroscope={() => setMicroscopeModal({ open: true, specimen: 'stomata' })}
+              />
+            )}
+
+            {labSuiteTab === 'experiments' && (
+              <ExperimentsAndRotationView
+                simState={simState}
+                physics={physics}
+                adv={liveAdvMetrics}
+                warehouseState={warehouseState}
+                biocontrol={biocontrol}
+                onLaunchChallenge={handleLaunchChallenge}
+              />
+            )}
+
+            {labSuiteTab === 'soil' && (
+              <DataAndSoilGuideView
+                simState={simState}
+                physics={physics}
+                activePreset={activePreset}
+                onSoilChange={handleSoilChange}
+                onOpenLab={() => setActiveNav('labs')}
+              />
+            )}
+          </div>
         )}
 
         {activeNav === 'models' && (
@@ -1371,6 +2043,14 @@ export default function App() {
           />
         )}
       </main>
+
+      <Microscope3DModal
+        open={microscopeModal.open}
+        initialSpecimen={microscopeModal.specimen}
+        simState={simState}
+        physics={physics}
+        onClose={() => setMicroscopeModal((prev) => ({ ...prev, open: false }))}
+      />
     </div>
   );
 }

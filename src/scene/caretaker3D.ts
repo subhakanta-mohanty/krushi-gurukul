@@ -4,14 +4,24 @@ import {
   CaretakerMode,
   CaretakerTaskDef,
   CaretakerTaskId,
+  PolyhouseDoorMode,
 } from '../simulation/caretakerSystem';
+import {
+  FARM_TO_FPO_WAYPOINTS,
+  getFarmActorGroundY,
+  WH_STORAGE_DROP_X,
+  WH_STORAGE_DROP_Z,
+} from './farmRoadPath';
 
 /**
  * Articulated 3D Polyhouse Caretaker ("Ramesh") with:
  *  - Composite multi-part body (boots, legs, utility belt, hi-vis vest, arms, head, sun hat)
  *  - Dynamic tool props: digital tablet, pruning shears, mist sprayer wand, wrench, harvest crate
- *  - Smooth doorway-aware navigation (routes cleanly through double-door at x=0, z=2.45)
- *  - Direct WASD / Arrow manual walking support
+ *  - Wall-safe Dijkstra waypoint graph navigation routing strictly through the Front Biosecurity
+ *    Double Door (x=0, z=+2.45), Rear Utility Service Door (x=0, z=-2.45), and Exterior Perimeter
+ *  - Full solid collision resolution against all 4 polyhouse walls, closed/locked doors,
+ *    raised crop beds, fertigation skid, rainwater cistern, and solar PV array
+ *  - Direct WASD / Arrow manual walking support with smooth wall-sliding
  *  - Overhead live status sprite & target ground waypoint ring
  */
 
@@ -19,7 +29,9 @@ export interface CaretakerRigUpdateCtx {
   delta: number;
   elapsed: number;
   mode: CaretakerMode;
+  doorMode: PolyhouseDoorMode;
   activeTaskId: CaretakerTaskId;
+  commandSeq: number;
   manualMoveX: number; // -1..1 from WASD/Arrows
   manualMoveZ: number; // -1..1 from WASD/Arrows
   isOpenFurrow: boolean;
@@ -29,6 +41,7 @@ export interface CaretakerRigUpdateCtx {
 export interface CaretakerRigCallbacks {
   onPhaseChange: (phase: 'idle' | 'walking' | 'working', progress: number) => void;
   onTaskComplete: (taskId: Exclude<CaretakerTaskId, 'idle'>) => void;
+  onManualMove?: () => void;
 }
 
 export interface CaretakerRig {
@@ -39,11 +52,430 @@ export interface CaretakerRig {
   update: (ctx: CaretakerRigUpdateCtx) => void;
 }
 
-const DOOR_INNER = new THREE.Vector2(0.0, 1.98);
-const DOOR_OUTER = new THREE.Vector2(0.0, 3.05);
+// Physical layout constants matching AgriSceneManager.ts (POLY_W = 5.15, POLY_D = 4.10)
+const POLY_W = 5.15;
+const POLY_D = 4.10;
+const ACTOR_RADIUS = 0.24;
+const FRONT_DOOR_HALF_CLEAR = 0.48;
+const REAR_DOOR_HALF_CLEAR = 0.38;
 
-function isInsidePoly(x: number, z: number): boolean {
-  return Math.abs(x) < 3.15 && z > -2.35 && z < 2.42;
+interface ObstacleBox {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  onlyWhenPolyhouse?: boolean;
+  onlyWhenDoorsClosed?: boolean;
+}
+
+interface ObstacleCircle {
+  x: number;
+  z: number;
+  r: number;
+}
+
+// Solid wall, door-leaf, raised-bed & equipment colliders
+const STATIC_BOXES: ObstacleBox[] = [
+  // Polyhouse Left Wall (x = -POLY_W) & Right Wall (x = +POLY_W)
+  { minX: -POLY_W - 0.1, maxX: -POLY_W + 0.1, minZ: -POLY_D - 0.08, maxZ: POLY_D + 0.08, onlyWhenPolyhouse: true },
+  { minX: POLY_W - 0.1, maxX: POLY_W + 0.1, minZ: -POLY_D - 0.08, maxZ: POLY_D + 0.08, onlyWhenPolyhouse: true },
+
+  // Polyhouse Front Wall left & right of Front Biosecurity Double Door (|x| >= 0.72)
+  { minX: -POLY_W - 0.08, maxX: -0.72, minZ: POLY_D - 0.1, maxZ: POLY_D + 0.12, onlyWhenPolyhouse: true },
+  { minX: 0.72, maxX: POLY_W + 0.08, minZ: POLY_D - 0.1, maxZ: POLY_D + 0.12, onlyWhenPolyhouse: true },
+
+  // Polyhouse Rear Wall left & right of Rear Service Door (|x| >= 0.55)
+  { minX: -POLY_W - 0.08, maxX: -0.55, minZ: -POLY_D - 0.12, maxZ: -POLY_D + 0.1, onlyWhenPolyhouse: true },
+  { minX: 0.55, maxX: POLY_W + 0.08, minZ: -POLY_D - 0.12, maxZ: -POLY_D + 0.1, onlyWhenPolyhouse: true },
+
+  // Solid locked door leaves when user locks polyhouse doors closed
+  { minX: -0.72, maxX: 0.72, minZ: POLY_D - 0.08, maxZ: POLY_D + 0.08, onlyWhenPolyhouse: true, onlyWhenDoorsClosed: true },
+  { minX: -0.55, maxX: 0.55, minZ: -POLY_D - 0.08, maxZ: -POLY_D + 0.08, onlyWhenPolyhouse: true, onlyWhenDoorsClosed: true },
+
+  // 6 Interior Raised Tomato Beds (BED_XS = [-3.95, -2.55, -1.15, +1.15, +2.55, +3.95], half-width 0.32m)
+  { minX: -4.27, maxX: -3.63, minZ: -3.55, maxZ: 3.55, onlyWhenPolyhouse: true },
+  { minX: -2.87, maxX: -2.23, minZ: -3.55, maxZ: 3.55, onlyWhenPolyhouse: true },
+  { minX: -1.47, maxX: -0.83, minZ: -3.55, maxZ: 3.55, onlyWhenPolyhouse: true },
+  { minX: 0.83, maxX: 1.47, minZ: -3.55, maxZ: 3.55, onlyWhenPolyhouse: true },
+  { minX: 2.23, maxX: 2.87, minZ: -3.55, maxZ: 3.55, onlyWhenPolyhouse: true },
+  { minX: 3.63, maxX: 4.27, minZ: -3.55, maxZ: 3.55, onlyWhenPolyhouse: true },
+
+  // Interior Fertigation Skid + CO2 cylinder (rear-left corner inside polyhouse)
+  { minX: -5.06, maxX: -4.34, minZ: -3.95, maxZ: -2.45, onlyWhenPolyhouse: true },
+
+  // Exterior Solar PV Array + Inverter Frame (right-rear exterior)
+  { minX: POLY_W + 0.46, maxX: POLY_W + 1.54, minZ: -2.65, maxZ: -1.35 },
+];
+
+const STATIC_CIRCLES: ObstacleCircle[] = [
+  // Exterior Rainwater Cistern & Booster Pump (x = POLY_W + 0.86, z = 1.05)
+  { x: POLY_W + 0.86, z: 1.05, r: 0.54 },
+  // Exterior Weather Station Mast (x = POLY_W + 0.58, z = POLY_D - 0.12)
+  { x: POLY_W + 0.58, z: POLY_D - 0.12, r: 0.24 },
+];
+
+function isPointBlocked(
+  x: number,
+  z: number,
+  isOpenFurrow: boolean,
+  doorsLocked: boolean,
+  pad = ACTOR_RADIUS,
+): boolean {
+  for (let i = 0; i < STATIC_BOXES.length; i++) {
+    const b = STATIC_BOXES[i];
+    if (b.onlyWhenPolyhouse && isOpenFurrow) continue;
+    if (b.onlyWhenDoorsClosed && !doorsLocked) continue;
+    if (x > b.minX - pad && x < b.maxX + pad && z > b.minZ - pad && z < b.maxZ + pad) {
+      return true;
+    }
+  }
+  for (let i = 0; i < STATIC_CIRCLES.length; i++) {
+    const c = STATIC_CIRCLES[i];
+    const dx = x - c.x;
+    const dz = z - c.z;
+    const minD = c.r + pad;
+    if (dx * dx + dz * dz < minD * minD) return true;
+  }
+  return false;
+}
+
+/**
+ * Checks whether a straight line segment (x0,z0)->(x1,z1) is completely clear of walls,
+ * raised beds, and tanks by sampling at 0.14m intervals.
+ */
+function isSegmentClear(
+  x0: number,
+  z0: number,
+  x1: number,
+  z1: number,
+  isOpenFurrow: boolean,
+  doorsLocked: boolean,
+): boolean {
+  const dist = Math.hypot(x1 - x0, z1 - z0);
+  const steps = Math.max(2, Math.ceil(dist / 0.14));
+  for (let s = 1; s < steps; s++) {
+    const t = s / steps;
+    if (isPointBlocked(x0 + (x1 - x0) * t, z0 + (z1 - z0) * t, isOpenFurrow, doorsLocked, ACTOR_RADIUS * 0.88)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Pushes (x, z) cleanly outside any solid wall, raised bed, locked door, or equipment collider
+ * so manual WASD and automated walking slide smoothly along walls and never clip through.
+ */
+function resolveCollisions(
+  x: number,
+  z: number,
+  isOpenFurrow: boolean,
+  doorsLocked: boolean,
+): { x: number; z: number } {
+  let rx = THREE.MathUtils.clamp(x, -28.5, 13.5);
+  let rz = THREE.MathUtils.clamp(z, -7.2, 31.8);
+
+  // Two passes resolve corner junctions cleanly without jitter
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < STATIC_BOXES.length; i++) {
+      const b = STATIC_BOXES[i];
+      if (b.onlyWhenPolyhouse && isOpenFurrow) continue;
+      if (b.onlyWhenDoorsClosed && !doorsLocked) continue;
+
+      const minX = b.minX - ACTOR_RADIUS;
+      const maxX = b.maxX + ACTOR_RADIUS;
+      const minZ = b.minZ - ACTOR_RADIUS;
+      const maxZ = b.maxZ + ACTOR_RADIUS;
+
+      if (rx > minX && rx < maxX && rz > minZ && rz < maxZ) {
+        const pushLeft = rx - minX;
+        const pushRight = maxX - rx;
+        const pushBack = rz - minZ;
+        const pushFront = maxZ - rz;
+        const minPush = Math.min(pushLeft, pushRight, pushBack, pushFront);
+        if (minPush === pushLeft) rx = minX;
+        else if (minPush === pushRight) rx = maxX;
+        else if (minPush === pushBack) rz = minZ;
+        else rz = maxZ;
+      }
+    }
+
+    for (let i = 0; i < STATIC_CIRCLES.length; i++) {
+      const c = STATIC_CIRCLES[i];
+      const dx = rx - c.x;
+      const dz = rz - c.z;
+      const d = Math.hypot(dx, dz);
+      const minD = c.r + ACTOR_RADIUS;
+      if (d < minD) {
+        if (d < 1e-4) {
+          rx = c.x + minD;
+        } else {
+          rx = c.x + (dx / d) * minD;
+          rz = c.z + (dz / d) * minD;
+        }
+      }
+    }
+  }
+
+  return { x: rx, z: rz };
+}
+
+/**
+ * Shared collision & smooth wall-sliding resolver for First-Person Walk-Through camera.
+ * Obeys all polyhouse walls, locked doors, raised beds, fertigation skid, solar PV, and cistern
+ * while allowing free exploration out into the wider farm yard, pond, and warehouse apron.
+ */
+export function resolveWalkCollisions(
+  prevX: number,
+  prevZ: number,
+  nextX: number,
+  nextZ: number,
+  isOpenFurrow: boolean,
+  doorsLocked: boolean,
+  radius = 0.28,
+): { x: number; z: number } {
+  let rx = THREE.MathUtils.clamp(nextX, -29.5, 22);
+  let rz = THREE.MathUtils.clamp(nextZ, -18, 32.5);
+
+  // Prevent single-step tunneling across solid polyhouse walls when walking quickly
+  if (!isOpenFurrow) {
+    const insideZ = Math.abs(prevZ) < POLY_D + radius && Math.abs(rz) < POLY_D + radius;
+    if (insideZ) {
+      if (prevX < -POLY_W && rx >= -POLY_W - radius) rx = -POLY_W - radius - 0.02;
+      if (prevX > -POLY_W && rx <= -POLY_W + radius) rx = -POLY_W + radius + 0.02;
+      if (prevX > POLY_W && rx <= POLY_W + radius) rx = POLY_W + radius + 0.02;
+      if (prevX < POLY_W && rx >= POLY_W - radius) rx = POLY_W - radius - 0.02;
+    }
+    const insideX = Math.abs(rx) < POLY_W + radius;
+    if (insideX) {
+      const inFrontDoor = !doorsLocked && Math.abs(rx) < FRONT_DOOR_HALF_CLEAR;
+      if (!inFrontDoor) {
+        if (prevZ > POLY_D && rz <= POLY_D + radius) rz = POLY_D + radius + 0.02;
+        if (prevZ < POLY_D && rz >= POLY_D - radius) rz = POLY_D - radius - 0.02;
+      }
+      const inRearDoor = !doorsLocked && Math.abs(rx) < REAR_DOOR_HALF_CLEAR;
+      if (!inRearDoor) {
+        if (prevZ < -POLY_D && rz >= -POLY_D - radius) rz = -POLY_D - radius - 0.02;
+        if (prevZ > -POLY_D && rz <= -POLY_D + radius) rz = -POLY_D + radius + 0.02;
+      }
+    }
+  }
+
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < STATIC_BOXES.length; i++) {
+      const b = STATIC_BOXES[i];
+      if (b.onlyWhenPolyhouse && isOpenFurrow) continue;
+      if (b.onlyWhenDoorsClosed && !doorsLocked) continue;
+
+      const minX = b.minX - radius;
+      const maxX = b.maxX + radius;
+      const minZ = b.minZ - radius;
+      const maxZ = b.maxZ + radius;
+
+      if (rx > minX && rx < maxX && rz > minZ && rz < maxZ) {
+        const pushLeft = rx - minX;
+        const pushRight = maxX - rx;
+        const pushBack = rz - minZ;
+        const pushFront = maxZ - rz;
+        const minPush = Math.min(pushLeft, pushRight, pushBack, pushFront);
+        if (minPush === pushLeft) rx = minX;
+        else if (minPush === pushRight) rx = maxX;
+        else if (minPush === pushBack) rz = minZ;
+        else rz = maxZ;
+      }
+    }
+
+    for (let i = 0; i < STATIC_CIRCLES.length; i++) {
+      const c = STATIC_CIRCLES[i];
+      const dx = rx - c.x;
+      const dz = rz - c.z;
+      const d = Math.hypot(dx, dz);
+      const minD = c.r + radius;
+      if (d < minD) {
+        if (d < 1e-4) {
+          rx = c.x + minD;
+        } else {
+          rx = c.x + (dx / d) * minD;
+          rz = c.z + (dz / d) * minD;
+        }
+      }
+    }
+  }
+
+  return { x: rx, z: rz };
+}
+
+// Navigation Waypoint Graph (interior central aisle + front/rear doors + exterior perimeter walkway)
+interface NavNode {
+  id: string;
+  x: number;
+  z: number;
+  edges: string[];
+  doorEdge?: boolean;
+}
+
+const NAV_NODES: NavNode[] = [
+  // Interior central aisle spine
+  { id: 'in_front', x: 0.0, z: 3.55, edges: ['in_mid', 'door_f_mid', 'in_fl', 'in_fr'] },
+  { id: 'in_mid', x: 0.0, z: 0.0, edges: ['in_front', 'in_rear'] },
+  { id: 'in_rear', x: 0.0, z: -3.55, edges: ['in_mid', 'door_r_mid', 'in_bl', 'in_br'] },
+  // Interior front/rear cross-aisles (between bed ends and gable walls)
+  { id: 'in_fl', x: -1.85, z: 3.82, edges: ['in_front', 'in_al', 'in_fl2'] },
+  { id: 'in_fr', x: 1.85, z: 3.82, edges: ['in_front', 'in_ar', 'in_fr2'] },
+  { id: 'in_fl2', x: -3.25, z: 3.82, edges: ['in_fl', 'in_al2'] },
+  { id: 'in_fr2', x: 3.25, z: 3.82, edges: ['in_fr', 'in_ar2'] },
+  { id: 'in_bl', x: -1.85, z: -3.82, edges: ['in_rear', 'in_al', 'in_bl2'] },
+  { id: 'in_br', x: 1.85, z: -3.82, edges: ['in_rear', 'in_ar', 'in_br2'] },
+  { id: 'in_bl2', x: -3.25, z: -3.82, edges: ['in_bl', 'in_al2'] },
+  { id: 'in_br2', x: 3.25, z: -3.82, edges: ['in_br', 'in_ar2'] },
+  { id: 'in_al', x: -1.85, z: 0.0, edges: ['in_fl', 'in_bl'] },
+  { id: 'in_ar', x: 1.85, z: 0.0, edges: ['in_fr', 'in_br'] },
+  { id: 'in_al2', x: -3.25, z: 0.0, edges: ['in_fl2', 'in_bl2'] },
+  { id: 'in_ar2', x: 3.25, z: 0.0, edges: ['in_fr2', 'in_br2'] },
+
+  // Front Biosecurity Double Door & Rear Utility Service Door thresholds
+  { id: 'door_f_mid', x: 0.0, z: POLY_D, edges: ['in_front', 'ext_f_mid'], doorEdge: true },
+  { id: 'door_r_mid', x: 0.0, z: -POLY_D, edges: ['in_rear', 'ext_b_mid'], doorEdge: true },
+
+  // Exterior Perimeter Walkway Ring (clears all 4 polyhouse walls, cistern & solar array)
+  { id: 'ext_f_mid', x: 0.0, z: 4.86, edges: ['door_f_mid', 'ext_fl', 'ext_fr'] },
+  { id: 'ext_fl', x: -5.78, z: 4.86, edges: ['ext_f_mid', 'ext_l_mid'] },
+  { id: 'ext_fr', x: 5.45, z: 4.86, edges: ['ext_f_mid', 'ext_r_front'] },
+  { id: 'ext_l_mid', x: -5.78, z: 0.35, edges: ['ext_fl', 'ext_bl'] },
+  { id: 'ext_bl', x: -5.78, z: -4.82, edges: ['ext_l_mid', 'ext_b_mid'] },
+  { id: 'ext_b_mid', x: 0.0, z: -4.82, edges: ['door_r_mid', 'ext_bl', 'ext_br'] },
+  { id: 'ext_br', x: 5.45, z: -4.82, edges: ['ext_b_mid', 'ext_r_far'] },
+  { id: 'ext_r_front', x: 5.8, z: 2.1, edges: ['ext_fr', 'ext_r_out'] },
+  { id: 'ext_r_out', x: 7.05, z: 1.05, edges: ['ext_r_front', 'ext_r_far'] },
+  { id: 'ext_r_far', x: 7.05, z: -3.25, edges: ['ext_r_out', 'ext_br'] },
+];
+
+const NAV_NODE_MAP = new Map<string, NavNode>(NAV_NODES.map((n) => [n.id, n]));
+
+function computeSafePath(
+  startX: number,
+  startZ: number,
+  targetX: number,
+  targetZ: number,
+  isOpenFurrow: boolean,
+  doorsLocked: boolean,
+): THREE.Vector2[] {
+  // Direct line if completely unobstructed
+  if (isSegmentClear(startX, startZ, targetX, targetZ, isOpenFurrow, doorsLocked)) {
+    return [new THREE.Vector2(targetX, targetZ)];
+  }
+
+  // Dijkstra over NAV_NODES connecting start & target via unobstructed visibility edges
+  const startId = '__start__';
+  const endId = '__end__';
+  const allIds = [startId, endId, ...NAV_NODES.map((n) => n.id)];
+  const coords = new Map<string, { x: number; z: number }>();
+  coords.set(startId, { x: startX, z: startZ });
+  coords.set(endId, { x: targetX, z: targetZ });
+  for (const n of NAV_NODES) coords.set(n.id, { x: n.x, z: n.z });
+
+  const adj = new Map<string, Array<{ to: string; cost: number }>>();
+  for (const id of allIds) adj.set(id, []);
+
+  // Graph internal edges
+  for (const n of NAV_NODES) {
+    if (n.doorEdge && doorsLocked && !isOpenFurrow) continue;
+    for (const nbId of n.edges) {
+      const nb = NAV_NODE_MAP.get(nbId);
+      if (!nb) continue;
+      if (nb.doorEdge && doorsLocked && !isOpenFurrow) continue;
+      adj.get(n.id)!.push({ to: nbId, cost: Math.hypot(nb.x - n.x, nb.z - n.z) });
+    }
+  }
+
+  // Connect start & end to all visible graph nodes (fallback to closest unblocked node if cramped)
+  let startLinked = false;
+  let endLinked = false;
+  for (const n of NAV_NODES) {
+    if (n.doorEdge && doorsLocked && !isOpenFurrow) continue;
+    if (isSegmentClear(startX, startZ, n.x, n.z, isOpenFurrow, doorsLocked)) {
+      const d = Math.hypot(n.x - startX, n.z - startZ);
+      adj.get(startId)!.push({ to: n.id, cost: d });
+      startLinked = true;
+    }
+    if (isSegmentClear(n.x, n.z, targetX, targetZ, isOpenFurrow, doorsLocked)) {
+      const d = Math.hypot(targetX - n.x, targetZ - n.z);
+      adj.get(n.id)!.push({ to: endId, cost: d });
+      endLinked = true;
+    }
+  }
+  if (!startLinked) {
+    let best: NavNode | null = null;
+    let bestD = Infinity;
+    for (const n of NAV_NODES) {
+      if (n.doorEdge) continue;
+      const d = Math.hypot(n.x - startX, n.z - startZ);
+      if (d < bestD) {
+        bestD = d;
+        best = n;
+      }
+    }
+    if (best) adj.get(startId)!.push({ to: best.id, cost: bestD });
+  }
+  if (!endLinked) {
+    let best: NavNode | null = null;
+    let bestD = Infinity;
+    for (const n of NAV_NODES) {
+      if (n.doorEdge) continue;
+      const d = Math.hypot(targetX - n.x, targetZ - n.z);
+      if (d < bestD) {
+        bestD = d;
+        best = n;
+      }
+    }
+    if (best) adj.get(best.id)!.push({ to: endId, cost: bestD });
+  }
+
+  const distMap = new Map<string, number>();
+  const prevMap = new Map<string, string>();
+  const unvisited = new Set<string>(allIds);
+  for (const id of allIds) distMap.set(id, Infinity);
+  distMap.set(startId, 0);
+
+  while (unvisited.size > 0) {
+    let u: string | null = null;
+    let bestDist = Infinity;
+    for (const id of unvisited) {
+      const d = distMap.get(id)!;
+      if (d < bestDist) {
+        bestDist = d;
+        u = id;
+      }
+    }
+    if (!u || bestDist === Infinity || u === endId) break;
+    unvisited.delete(u);
+
+    const neighbors = adj.get(u)!;
+    for (let i = 0; i < neighbors.length; i++) {
+      const edge = neighbors[i];
+      if (!unvisited.has(edge.to)) continue;
+      const alt = bestDist + edge.cost;
+      if (alt < distMap.get(edge.to)!) {
+        distMap.set(edge.to, alt);
+        prevMap.set(edge.to, u);
+      }
+    }
+  }
+
+  if (!prevMap.has(endId)) {
+    // No unobstructed path (e.g. doors locked between inside & outside)
+    return [];
+  }
+
+  const chain: THREE.Vector2[] = [];
+  let cur: string | undefined = endId;
+  while (cur && cur !== startId) {
+    const c = coords.get(cur)!;
+    chain.push(new THREE.Vector2(c.x, c.z));
+    cur = prevMap.get(cur);
+  }
+  chain.reverse();
+  return chain;
 }
 
 export function buildCaretaker3D(params: {
@@ -390,8 +822,12 @@ export function buildCaretaker3D(params: {
   );
 
   // Navigation & task state
+  type HarvestStage = 'none' | 'to-bed' | 'picking' | 'to-warehouse' | 'storing' | 'returning';
   let currentTaskId: CaretakerTaskId = 'idle';
+  let lastCommandSeq = -1;
   let phase: 'idle' | 'walking' | 'working' = 'idle';
+  let harvestStage: HarvestStage = 'none';
+  let justCompletedHarvest = false;
   let workElapsed = 0;
   let lastBadgeKey = '';
   let lastReportedPhase: 'idle' | 'walking' | 'working' = 'idle';
@@ -400,15 +836,79 @@ export function buildCaretaker3D(params: {
   let walkCycle = 0;
   const waypoints: THREE.Vector2[] = [];
 
-  const drawBadge = (task: CaretakerTaskDef | undefined, mode: CaretakerMode, pct: number, ph: string) => {
+  const PICK_DURATION = 3.2;
+  const STORE_DURATION = 2.4;
+
+  let lastDoorMode: PolyhouseDoorMode = 'auto';
+  let blockedByLockedDoor = false;
+
+  const isInFpoOrRoadZone = (x: number, z: number) => z > 5.8 || x < -6.8;
+
+  const buildRoadReturnPrefix = (fromX: number, fromZ: number): THREE.Vector2[] => {
+    let bestIdx = FARM_TO_FPO_WAYPOINTS.length - 1;
+    let bestDist = Infinity;
+    for (let i = 0; i < FARM_TO_FPO_WAYPOINTS.length; i++) {
+      const [wx, wz] = FARM_TO_FPO_WAYPOINTS[i];
+      const d = Math.hypot(wx - fromX, wz - fromZ);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    const out: THREE.Vector2[] = [];
+    for (let i = bestIdx; i >= 0; i--) {
+      out.push(new THREE.Vector2(FARM_TO_FPO_WAYPOINTS[i][0], FARM_TO_FPO_WAYPOINTS[i][1]));
+    }
+    return out;
+  };
+
+  const buildWarehouseDeliveryRoute = (isOpenFurrow: boolean, doorsLocked: boolean) => {
+    waypoints.length = 0;
+    const rampTopX = FARM_TO_FPO_WAYPOINTS[0][0];
+    const rampTopZ = FARM_TO_FPO_WAYPOINTS[0][1];
+    const exitPath = computeSafePath(
+      actor.position.x,
+      actor.position.z,
+      rampTopX,
+      rampTopZ,
+      isOpenFurrow,
+      doorsLocked,
+    );
+    if (exitPath.length === 0) {
+      blockedByLockedDoor = true;
+      return;
+    }
+    blockedByLockedDoor = false;
+    for (let i = 0; i < exitPath.length; i++) {
+      waypoints.push(exitPath[i]);
+    }
+    for (let i = 1; i < FARM_TO_FPO_WAYPOINTS.length; i++) {
+      waypoints.push(new THREE.Vector2(FARM_TO_FPO_WAYPOINTS[i][0], FARM_TO_FPO_WAYPOINTS[i][1]));
+    }
+  };
+
+  const drawBadge = (
+    task: CaretakerTaskDef | undefined,
+    mode: CaretakerMode,
+    pct: number,
+    ph: string,
+    lockedWait: boolean,
+    hStage: HarvestStage,
+  ) => {
     const roundedPct = Math.round(pct * 20) * 5;
-    const key = `${mode}|${task?.id ?? 'idle'}|${ph}|${roundedPct}`;
+    const key = `${mode}|${task?.id ?? 'idle'}|${ph}|${hStage}|${roundedPct}|${lockedWait ? 1 : 0}`;
     if (key === lastBadgeKey) return;
     lastBadgeKey = key;
 
     bCtx.clearRect(0, 0, 288, 76);
     bCtx.fillStyle = 'rgba(11, 19, 36, 0.88)';
-    bCtx.strokeStyle = mode === 'auto' ? '#34d399' : '#38bdf8';
+    bCtx.strokeStyle = lockedWait
+      ? '#f59e0b'
+      : hStage === 'to-warehouse' || hStage === 'storing'
+        ? '#38bdf8'
+        : mode === 'auto'
+          ? '#34d399'
+          : '#38bdf8';
     bCtx.lineWidth = 3;
     bCtx.beginPath();
     bCtx.roundRect(4, 4, 280, 68, 12);
@@ -416,56 +916,102 @@ export function buildCaretaker3D(params: {
     bCtx.stroke();
 
     bCtx.font = 'bold 16px sans-serif';
-    bCtx.fillStyle = mode === 'auto' ? '#34d399' : '#38bdf8';
+    bCtx.fillStyle = lockedWait ? '#f59e0b' : mode === 'auto' ? '#34d399' : '#38bdf8';
     bCtx.fillText(`RAMESH · ${mode.toUpperCase()}`, 18, 28);
 
     bCtx.font = 'bold 17px monospace';
     bCtx.fillStyle = '#f8fafc';
-    const statusTxt =
-      ph === 'idle'
-        ? 'READY (WASD / TASK)'
-        : ph === 'walking'
-          ? `→ ${task?.shortLabel.toUpperCase() ?? ''}`
-          : `${task?.shortLabel.toUpperCase() ?? ''} ${roundedPct}%`;
+    let statusTxt: string;
+    if (lockedWait) {
+      statusTxt = 'DOORS LOCKED · WAIT';
+    } else if (hStage === 'picking') {
+      statusTxt = `PICKING CROP ${roundedPct}%`;
+    } else if (hStage === 'to-warehouse') {
+      statusTxt = '→ FPO COLD ROOM';
+    } else if (hStage === 'storing') {
+      statusTxt = `STORING CRATE ${roundedPct}%`;
+    } else if (hStage === 'returning') {
+      statusTxt = '← BACK TO FARM';
+    } else if (ph === 'idle') {
+      statusTxt = 'READY (WASD / TASK)';
+    } else if (ph === 'walking') {
+      statusTxt = `→ ${task?.shortLabel.toUpperCase() ?? ''}`;
+    } else {
+      statusTxt = `${task?.shortLabel.toUpperCase() ?? ''} ${roundedPct}%`;
+    }
     bCtx.fillText(statusTxt, 18, 52);
 
     if (ph === 'working') {
       bCtx.fillStyle = 'rgba(255,255,255,0.16)';
       bCtx.fillRect(18, 59, 252, 6);
-      bCtx.fillStyle = '#34d399';
+      bCtx.fillStyle = hStage === 'storing' ? '#38bdf8' : '#34d399';
       bCtx.fillRect(18, 59, 252 * THREE.MathUtils.clamp(pct, 0, 1), 6);
     }
     badgeTex.needsUpdate = true;
   };
 
-  const buildRouteTo = (targetX: number, targetZ: number, isOpenFurrow: boolean) => {
+  const buildRouteTo = (
+    targetX: number,
+    targetZ: number,
+    isOpenFurrow: boolean,
+    doorsLocked: boolean,
+  ) => {
     waypoints.length = 0;
-    const startInside = isInsidePoly(actor.position.x, actor.position.z);
-    const endInside = isInsidePoly(targetX, targetZ);
-    if (!isOpenFurrow && startInside !== endInside) {
-      if (startInside) {
-        waypoints.push(DOOR_INNER.clone(), DOOR_OUTER.clone());
-      } else {
-        waypoints.push(DOOR_OUTER.clone(), DOOR_INNER.clone());
+    // If Ramesh is currently in the FPO warehouse or on the valley road, walk back along the paved road & ramp first
+    if (isInFpoOrRoadZone(actor.position.x, actor.position.z)) {
+      const returnPrefix = buildRoadReturnPrefix(actor.position.x, actor.position.z);
+      const rampTopX = FARM_TO_FPO_WAYPOINTS[0][0];
+      const rampTopZ = FARM_TO_FPO_WAYPOINTS[0][1];
+      const polyPath = computeSafePath(
+        rampTopX,
+        rampTopZ,
+        targetX,
+        targetZ,
+        isOpenFurrow,
+        doorsLocked,
+      );
+      if (polyPath.length === 0) {
+        blockedByLockedDoor = true;
+        return;
       }
+      blockedByLockedDoor = false;
+      for (let i = 0; i < returnPrefix.length; i++) waypoints.push(returnPrefix[i]);
+      for (let i = 0; i < polyPath.length; i++) waypoints.push(polyPath[i]);
+      return;
     }
-    waypoints.push(new THREE.Vector2(targetX, targetZ));
+
+    const path = computeSafePath(
+      actor.position.x,
+      actor.position.z,
+      targetX,
+      targetZ,
+      isOpenFurrow,
+      doorsLocked,
+    );
+    blockedByLockedDoor = path.length === 0;
+    for (let i = 0; i < path.length; i++) {
+      waypoints.push(path[i]);
+    }
   };
 
   const forceTask = (taskId: CaretakerTaskId) => {
     currentTaskId = taskId;
     workElapsed = 0;
+    blockedByLockedDoor = false;
+    justCompletedHarvest = false;
     if (taskId === 'idle') {
       waypoints.length = 0;
+      harvestStage = 'none';
       phase = 'idle';
       wpRing.visible = false;
       return;
     }
     const def = CARETAKER_TASK_MAP.get(taskId);
     if (!def) return;
-    buildRouteTo(def.x, def.z, false);
+    harvestStage = taskId === 'harvest' ? 'to-bed' : 'none';
+    buildRouteTo(def.x, def.z, false, lastDoorMode === 'closed');
     phase = 'walking';
-    wpRing.position.set(def.x, 0.025, def.z);
+    wpRing.position.set(def.x, getFarmActorGroundY(def.x, def.z) + 0.025, def.z);
     wpRing.visible = true;
   };
 
@@ -480,22 +1026,48 @@ export function buildCaretaker3D(params: {
 
   const update = (ctx: CaretakerRigUpdateCtx) => {
     const dt = Math.min(0.05, Math.max(0.001, ctx.delta));
+    const doorsLocked = !ctx.isOpenFurrow && ctx.doorMode === 'closed';
+    const doorModeChanged = ctx.doorMode !== lastDoorMode;
+    lastDoorMode = ctx.doorMode;
 
-    // Sync task assignment changes from React / Auto scheduler
-    if (ctx.activeTaskId !== currentTaskId) {
-      currentTaskId = ctx.activeTaskId;
-      workElapsed = 0;
-      if (currentTaskId === 'idle') {
-        waypoints.length = 0;
-        phase = 'idle';
-        wpRing.visible = false;
+    // Sync task assignment changes, door unlock changes, or explicit re-dispatch
+    const taskChanged = ctx.activeTaskId !== currentTaskId || ctx.commandSeq !== lastCommandSeq;
+    if (taskChanged) {
+      // Right after depositing a harvest crate in manual mode, App sets activeTaskId='idle':
+      // allow Ramesh to finish walking empty-handed back up the paved road to the polyhouse apron!
+      if (justCompletedHarvest && ctx.activeTaskId === 'idle' && harvestStage === 'returning') {
+        currentTaskId = 'idle';
+        lastCommandSeq = ctx.commandSeq;
+        justCompletedHarvest = false;
       } else {
+        currentTaskId = ctx.activeTaskId;
+        lastCommandSeq = ctx.commandSeq;
+        workElapsed = 0;
+        blockedByLockedDoor = false;
+        justCompletedHarvest = false;
+        if (currentTaskId === 'idle') {
+          waypoints.length = 0;
+          harvestStage = 'none';
+          phase = 'idle';
+          wpRing.visible = false;
+        } else {
+          const def = CARETAKER_TASK_MAP.get(currentTaskId);
+          if (def) {
+            harvestStage = currentTaskId === 'harvest' ? 'to-bed' : 'none';
+            buildRouteTo(def.x, def.z, ctx.isOpenFurrow, doorsLocked);
+            phase = 'walking';
+            wpRing.position.set(def.x, getFarmActorGroundY(def.x, def.z) + 0.025, def.z);
+            wpRing.visible = true;
+          }
+        }
+      }
+    } else if (doorModeChanged && phase === 'walking') {
+      if (harvestStage === 'to-warehouse') {
+        buildWarehouseDeliveryRoute(ctx.isOpenFurrow, doorsLocked);
+      } else if (harvestStage !== 'returning' && currentTaskId !== 'idle') {
         const def = CARETAKER_TASK_MAP.get(currentTaskId);
         if (def) {
-          buildRouteTo(def.x, def.z, ctx.isOpenFurrow);
-          phase = 'walking';
-          wpRing.position.set(def.x, 0.025, def.z);
-          wpRing.visible = true;
+          buildRouteTo(def.x, def.z, ctx.isOpenFurrow, doorsLocked);
         }
       }
     }
@@ -504,54 +1076,161 @@ export function buildCaretaker3D(params: {
     let isMoving = false;
     let workPct = 0;
 
-    // 1. Direct manual WASD / Arrow movement overrides current walking
+    // 1. Direct manual WASD / Arrow movement with full solid wall, bed, tank & locked-door collision
     const hasManualInput = Math.abs(ctx.manualMoveX) > 0.05 || Math.abs(ctx.manualMoveZ) > 0.05;
     if (hasManualInput && ctx.mode === 'manual') {
-      const moveSpeed = 1.9;
+      const moveSpeed = 2.1;
       const len = Math.hypot(ctx.manualMoveX, ctx.manualMoveZ) || 1;
       const vx = (ctx.manualMoveX / len) * moveSpeed;
       const vz = (ctx.manualMoveZ / len) * moveSpeed;
-      const nextX = THREE.MathUtils.clamp(actor.position.x + vx * dt, -5.2, 5.4);
-      const nextZ = THREE.MathUtils.clamp(actor.position.z + vz * dt, -3.2, 4.9);
+      const rawX = actor.position.x + vx * dt;
+      const rawZ = actor.position.z + vz * dt;
 
-      // Gentle collision check so manual walk passes through the front doorway cleanly
-      const crossingWallZ =
-        !ctx.isOpenFurrow &&
-        ((actor.position.z < 2.4 && nextZ >= 2.4) || (actor.position.z >= 2.4 && nextZ < 2.4)) &&
-        Math.abs(nextX) > 0.65 &&
-        Math.abs(nextX) < 3.25;
-      actor.position.x = nextX;
-      if (!crossingWallZ) actor.position.z = nextZ;
+      // Prevent tunneling across front/rear wall in a single step outside clear doorway widths
+      let tryX = rawX;
+      let tryZ = rawZ;
+      if (!ctx.isOpenFurrow) {
+        const crossFront =
+          (actor.position.z < POLY_D && tryZ >= POLY_D) || (actor.position.z >= POLY_D && tryZ < POLY_D);
+        if (crossFront && (doorsLocked || Math.abs(tryX) > FRONT_DOOR_HALF_CLEAR)) {
+          tryZ = actor.position.z;
+        }
+        const crossRear =
+          (actor.position.z > -POLY_D && tryZ <= -POLY_D) || (actor.position.z <= -POLY_D && tryZ > -POLY_D);
+        if (crossRear && (doorsLocked || Math.abs(tryX) > REAR_DOOR_HALF_CLEAR)) {
+          tryZ = actor.position.z;
+        }
+        const crossLeft =
+          (actor.position.x > -POLY_W && tryX <= -POLY_W) || (actor.position.x <= -POLY_W && tryX > -POLY_W);
+        const crossRight =
+          (actor.position.x < POLY_W && tryX >= POLY_W) || (actor.position.x >= POLY_W && tryX < POLY_W);
+        if ((crossLeft || crossRight) && Math.abs(tryZ) < POLY_D + 0.12) {
+          tryX = actor.position.x;
+        }
+      }
+
+      const resolved = resolveCollisions(tryX, tryZ, ctx.isOpenFurrow, doorsLocked);
+      const movedDist = Math.hypot(resolved.x - actor.position.x, resolved.z - actor.position.z);
+      actor.position.x = resolved.x;
+      actor.position.z = resolved.z;
 
       facingAngle = Math.atan2(vx, vz);
+      if (currentTaskId !== 'idle' || harvestStage !== 'none') {
+        currentTaskId = 'idle';
+        harvestStage = 'none';
+        justCompletedHarvest = false;
+        callbacks.onManualMove?.();
+      }
       waypoints.length = 0;
+      blockedByLockedDoor = false;
       phase = 'idle';
       wpRing.visible = false;
-      isMoving = true;
+      isMoving = movedDist > 0.002;
     } else if (phase === 'walking' && waypoints.length > 0) {
       const target = waypoints[0];
       const dx = target.x - actor.position.x;
       const dz = target.y - actor.position.z;
       const dist = Math.hypot(dx, dz);
-      const walkSpeed = ctx.isPlaying ? 1.55 : 0.7;
+      const onOutdoorRoad =
+        harvestStage === 'to-warehouse' ||
+        harvestStage === 'returning' ||
+        isInFpoOrRoadZone(actor.position.x, actor.position.z);
+      const walkSpeed = onOutdoorRoad
+        ? ctx.isPlaying
+          ? 2.65
+          : 0.9
+        : ctx.isPlaying
+          ? 1.55
+          : 0.7;
 
-      if (dist < 0.08) {
+      if (dist < 0.14) {
         waypoints.shift();
         if (waypoints.length === 0) {
-          phase = 'working';
-          workElapsed = 0;
-          wpRing.visible = false;
+          if (harvestStage === 'to-bed') {
+            harvestStage = 'picking';
+            phase = 'working';
+            workElapsed = 0;
+            wpRing.visible = false;
+          } else if (harvestStage === 'to-warehouse') {
+            harvestStage = 'storing';
+            phase = 'working';
+            workElapsed = 0;
+            wpRing.visible = false;
+          } else if (harvestStage === 'returning') {
+            harvestStage = 'none';
+            phase = 'idle';
+            workElapsed = 0;
+            wpRing.visible = false;
+          } else {
+            phase = 'working';
+            workElapsed = 0;
+            wpRing.visible = false;
+          }
         }
       } else {
         const step = Math.min(dist, walkSpeed * dt);
-        actor.position.x += (dx / dist) * step;
-        actor.position.z += (dz / dist) * step;
+        const nextX = actor.position.x + (dx / dist) * step;
+        const nextZ = actor.position.z + (dz / dist) * step;
+        const resolved = resolveCollisions(nextX, nextZ, ctx.isOpenFurrow, doorsLocked);
+        actor.position.x = resolved.x;
+        actor.position.z = resolved.z;
         const desiredAngle = Math.atan2(dx, dz);
         let diff = desiredAngle - facingAngle;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
         facingAngle += diff * Math.min(1, dt * 8);
         isMoving = true;
+      }
+    } else if (phase === 'working' && harvestStage === 'picking' && activeDef) {
+      let diff = activeDef.faceAngle - facingAngle;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      facingAngle += diff * Math.min(1, dt * 6);
+
+      if (ctx.isPlaying) {
+        workElapsed += dt;
+      }
+      workPct = THREE.MathUtils.clamp(workElapsed / PICK_DURATION, 0, 1);
+      if (workPct >= 1) {
+        // Loaded full harvest crate! Now walk out through the front door, down the ramp,
+        // along the curved paved road, and directly into the FPO Cold-Storage Room.
+        harvestStage = 'to-warehouse';
+        phase = 'walking';
+        workElapsed = 0;
+        buildWarehouseDeliveryRoute(ctx.isOpenFurrow, doorsLocked);
+        wpRing.position.set(
+          WH_STORAGE_DROP_X,
+          getFarmActorGroundY(WH_STORAGE_DROP_X, WH_STORAGE_DROP_Z) + 0.025,
+          WH_STORAGE_DROP_Z,
+        );
+        wpRing.visible = true;
+      }
+    } else if (phase === 'working' && harvestStage === 'storing') {
+      // Face left cold-room pallet rack inside the FPO Cold Storage while placing crate
+      const rackFace = -Math.PI / 2;
+      let diff = rackFace - facingAngle;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      facingAngle += diff * Math.min(1, dt * 6);
+
+      if (ctx.isPlaying) {
+        workElapsed += dt;
+      }
+      workPct = THREE.MathUtils.clamp(workElapsed / STORE_DURATION, 0, 1);
+      if (workPct >= 1) {
+        // Deposit harvest crate into live FPO Cold Storage inventory & SCADA now!
+        workElapsed = 0;
+        harvestStage = 'returning';
+        phase = 'walking';
+        justCompletedHarvest = true;
+        waypoints.length = 0;
+        const backPath = buildRoadReturnPrefix(actor.position.x, actor.position.z);
+        for (let i = 0; i < backPath.length; i++) waypoints.push(backPath[i]);
+        const apronX = FARM_TO_FPO_WAYPOINTS[0][0];
+        const apronZ = FARM_TO_FPO_WAYPOINTS[0][1];
+        wpRing.position.set(apronX, getFarmActorGroundY(apronX, apronZ) + 0.025, apronZ);
+        wpRing.visible = true;
+        callbacks.onTaskComplete('harvest');
       }
     } else if (phase === 'working' && activeDef) {
       let diff = activeDef.faceAngle - facingAngle;
@@ -572,6 +1251,8 @@ export function buildCaretaker3D(params: {
       }
     }
 
+    // Continuous smooth elevation tracking across polyhouse pad, sloped concrete ramp, paved road, and FPO slab
+    actor.position.y = getFarmActorGroundY(actor.position.x, actor.position.z);
     actor.rotation.y = facingAngle;
 
     // 2. Waypoint gentle scale ring while walking
@@ -582,21 +1263,55 @@ export function buildCaretaker3D(params: {
 
     // 3. Articulated body & tool animation kinematics
     hideAllTools();
+    crateGroup.position.set(0, 0.22, 0.32);
+
+    const carryingHarvestCrate = harvestStage === 'to-warehouse';
     if (isMoving) {
-      walkCycle += dt * 9.5;
+      const strideRate = carryingHarvestCrate || harvestStage === 'returning' ? 11.2 : 9.5;
+      walkCycle += dt * strideRate;
       const swing = Math.sin(walkCycle) * 0.56;
       leftLeg.hip.rotation.x = swing;
       rightLeg.hip.rotation.x = -swing;
       leftLeg.knee.rotation.x = Math.max(0, -swing * 0.65);
       rightLeg.knee.rotation.x = Math.max(0, swing * 0.65);
-      leftArm.shoulder.rotation.x = -swing * 0.65;
-      rightArm.shoulder.rotation.x = swing * 0.65;
-      leftArm.elbow.rotation.x = -0.25;
-      rightArm.elbow.rotation.x = -0.25;
+
+      if (carryingHarvestCrate) {
+        // Carry full ripe tomato crate securely in front of chest with both hands along the paved road!
+        crateGroup.visible = true;
+        crateGroup.position.set(0, 0.23 + Math.abs(Math.sin(walkCycle)) * 0.018, 0.33);
+        leftArm.shoulder.rotation.x = -0.92;
+        rightArm.shoulder.rotation.x = -0.92;
+        leftArm.elbow.rotation.x = -0.45;
+        rightArm.elbow.rotation.x = -0.45;
+        torsoPivot.rotation.x = 0.08;
+      } else {
+        leftArm.shoulder.rotation.x = -swing * 0.65;
+        rightArm.shoulder.rotation.x = swing * 0.65;
+        leftArm.elbow.rotation.x = -0.25;
+        rightArm.elbow.rotation.x = -0.25;
+        torsoPivot.rotation.x = 0.06;
+      }
+
       torsoPivot.position.y = 0.8 + Math.abs(Math.sin(walkCycle)) * 0.032;
-      torsoPivot.rotation.x = 0.06;
       headPivot.rotation.x = 0;
       headPivot.rotation.y = Math.sin(walkCycle * 0.5) * 0.06;
+    } else if (phase === 'working' && harvestStage === 'storing') {
+      // Lean forward inside FPO Cold Room and smoothly set the tomato crate onto the storage pallet rack
+      leftLeg.hip.rotation.x = THREE.MathUtils.damp(leftLeg.hip.rotation.x, 0, 8, dt);
+      rightLeg.hip.rotation.x = THREE.MathUtils.damp(rightLeg.hip.rotation.x, 0, 8, dt);
+      leftLeg.knee.rotation.x = THREE.MathUtils.damp(leftLeg.knee.rotation.x, 0, 8, dt);
+      rightLeg.knee.rotation.x = THREE.MathUtils.damp(rightLeg.knee.rotation.x, 0, 8, dt);
+      crateGroup.visible = workPct < 0.88;
+      const reach = Math.sin(Math.min(1, workPct * 1.25) * Math.PI * 0.5);
+      crateGroup.position.set(0, 0.24 - reach * 0.06, 0.32 + reach * 0.14);
+      leftArm.shoulder.rotation.x = -0.92 - reach * 0.28;
+      rightArm.shoulder.rotation.x = -0.92 - reach * 0.28;
+      leftArm.elbow.rotation.x = -0.4 + reach * 0.22;
+      rightArm.elbow.rotation.x = -0.4 + reach * 0.22;
+      torsoPivot.position.y = 0.78 - reach * 0.04;
+      torsoPivot.rotation.x = 0.14 + reach * 0.16;
+      headPivot.rotation.x = 0.2;
+      headPivot.rotation.y = 0;
     } else if (phase === 'working' && activeDef) {
       // Relax legs & lean slightly toward task
       leftLeg.hip.rotation.x = THREE.MathUtils.damp(leftLeg.hip.rotation.x, 0, 8, dt);
@@ -666,7 +1381,7 @@ export function buildCaretaker3D(params: {
       headPivot.rotation.y = Math.sin(ctx.elapsed * 0.9) * 0.14;
     }
 
-    drawBadge(activeDef, ctx.mode, workPct, phase);
+    drawBadge(activeDef, ctx.mode, workPct, phase, blockedByLockedDoor, harvestStage);
 
     const roundedPct = Math.round(workPct * 20) / 20;
     if (phase !== lastReportedPhase || roundedPct !== lastReportedPct) {
