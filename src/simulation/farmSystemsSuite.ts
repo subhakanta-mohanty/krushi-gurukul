@@ -215,14 +215,33 @@ export function computeMicrogridAndEconomics(
   // Seasonal Farm Economics (240 m² research polyhouse cycle, INR ₹)
   const areaSqM = 240;
   const baseYieldPerSqM =
-    simState.modelId === 'hydroponic-nft' ? 7.8 : simState.modelId === 'open-furrow' ? 9.6 : 15.8;
+    simState.modelId === 'hydroponic-nft'
+      ? 7.8
+      : simState.modelId === 'strawberry-cocopeat'
+        ? 6.2
+        : simState.modelId === 'open-furrow'
+          ? 9.6
+          : 15.8;
   const qualityMultiplier =
     clamp((adv.fruitSetPct / 88) * (1 - adv.berRiskPct / 160) * (physics.efficiencyPct / 85), 0.52, 1.24);
   const projectedYieldKg = Math.round(baseYieldPerSqM * areaSqM * qualityMultiplier);
   const marketPriceInrKg =
-    simState.modelId === 'hydroponic-nft' ? 145 : simState.modelId === 'open-furrow' ? 78 : 54;
+    simState.modelId === 'hydroponic-nft'
+      ? 145
+      : simState.modelId === 'strawberry-cocopeat'
+        ? 320
+        : simState.modelId === 'open-furrow'
+          ? 78
+          : 54;
   // High Brix quality premium
-  const brixBonus = adv.brixDeg >= 5.2 ? 1.12 : 1.0;
+  const brixBonus =
+    simState.modelId === 'strawberry-cocopeat'
+      ? adv.brixDeg >= 9.0
+        ? 1.18
+        : 1.0
+      : adv.brixDeg >= 5.2
+        ? 1.12
+        : 1.0;
   const grossRevenueInr = Math.round(projectedYieldKg * marketPriceInrKg * brixBonus);
 
   const waterAndFertCostInr = Math.round(

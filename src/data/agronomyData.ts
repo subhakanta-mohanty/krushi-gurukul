@@ -11,12 +11,16 @@ import {
   CULTIVATION_PLANS,
   parseStageTargetEc,
 } from '../simulation/cropCultivation';
-import { computeMatricPotentialKpa, SOIL_PROFILES } from '../simulation/soilPhysics';
+import {
+  computeMatricPotentialKpa,
+  getEffectiveSubstrateProfile,
+} from '../simulation/soilPhysics';
 
 export const FARM_MODEL_PRESETS: FarmModelPreset[] = [
   {
     id: 'polyhouse-drip',
     unitCode: 'UNIT 03',
+    shortName: 'Tomato Drip',
     title: 'Naturally Ventilated Polyhouse — Tomato',
     cropType: 'Indeterminate Polyhouse Tomato (Solanum lycopersicum)',
     cycleDays: 95,
@@ -28,14 +32,48 @@ export const FARM_MODEL_PRESETS: FarmModelPreset[] = [
     defaultDepth: 30,
     defaultSoilType: 'silty-loam',
     defaultMode: 'polyhouse',
+    defaultPulse: false,
+    defaultClimateProfile: 'balanced',
+    growingMediumLabel: 'Silty-Loam Raised Beds',
+    climateSweetSpot: '22–26°C · 0.8–1.2 kPa VPD',
+    fertigationSummary: 'Inline Drip · EC 1.6–2.5 dS/m · pH 6.0',
+    coldChainSummary: '12.5°C · 90% RH · Chilling <10°C',
     mediaPrep: 'Solarized raised beds + 30% cocopeat/compost + basal Trichoderma',
     targetYieldKgSqM: 14.5,
     description:
       'Gothic-arch UV-polyhouse with 40-mesh insect net, retractable aluminet shade screen, cooling foggers, and trellised tomato rows.',
   },
   {
+    id: 'strawberry-cocopeat',
+    unitCode: 'UNIT 06',
+    shortName: 'Strawberry Coir',
+    title: 'Tabletop Coco-Peat Polyhouse — Strawberry',
+    cropType: 'Tabletop Polyhouse Strawberry (Fragaria × ananassa)',
+    cycleDays: 90,
+    cropKc: 0.85,
+    rootDepthCm: 18,
+    emitterSpacing: '20 cm arrow-stake micro-drip',
+    emittersPerSqM: 5.5,
+    defaultFlow: 1.4,
+    defaultDepth: 20,
+    defaultSoilType: 'sandy-loam',
+    defaultMode: 'polyhouse',
+    defaultPulse: true,
+    defaultClimateProfile: 'cool-dry',
+    growingMediumLabel: 'Elevated Buffered Coco-Peat Slabs',
+    climateSweetSpot: '18–22°C Day / 12°C Night · 0.6–0.9 kPa',
+    fertigationSummary: 'Pulse Arrow-Stakes · Low EC 1.0–1.5 dS/m · pH 5.7',
+    coldChainSummary: '1.0°C · 92% RH · Forced-Air Punnets',
+    mediaPrep:
+      'Waist-high galvanized A-frame steel gutters holding washed, Ca-buffered coco-peat slabs (82% porosity) with 15–25% leachate drain return.',
+    targetYieldKgSqM: 6.2,
+    description:
+      'Elevated tabletop steel gutters with white poly coco-peat grow-bags, arrow-stake pulse fertigation, bumblebee pollination, and hanging crimson berry trusses.',
+  },
+  {
     id: 'hydroponic-nft',
     unitCode: 'UNIT 04',
+    shortName: 'NFT Lettuce',
     title: 'Climate-Controlled NFT Polyhouse — Lettuce',
     cropType: 'Butterhead Lettuce (Lactuca sativa)',
     cycleDays: 42,
@@ -47,6 +85,12 @@ export const FARM_MODEL_PRESETS: FarmModelPreset[] = [
     defaultDepth: 20,
     defaultSoilType: 'sandy-loam',
     defaultMode: 'polyhouse',
+    defaultPulse: false,
+    defaultClimateProfile: 'balanced',
+    growingMediumLabel: 'Recirculating PVC NFT Gullies',
+    climateSweetSpot: '18–24°C · 0.7–1.0 kPa VPD',
+    fertigationSummary: 'Closed Nutrient Film · EC 1.2–1.8 dS/m · pH 5.8',
+    coldChainSummary: '1.5°C · 95% RH · Hydro-Cool Totes',
     mediaPrep: 'Sanitized food-grade PVC gullies + UV-filtered nutrient sump (pH 5.8)',
     targetYieldKgSqM: 6.8,
     description:
@@ -55,6 +99,7 @@ export const FARM_MODEL_PRESETS: FarmModelPreset[] = [
   {
     id: 'open-furrow',
     unitCode: 'UNIT 05',
+    shortName: 'Mulched Pepper',
     title: 'Mulched Raised-Bed Cultivation — Bell Pepper',
     cropType: 'Sweet Bell Pepper (Capsicum annuum)',
     cycleDays: 105,
@@ -66,6 +111,12 @@ export const FARM_MODEL_PRESETS: FarmModelPreset[] = [
     defaultDepth: 45,
     defaultSoilType: 'clay-loam',
     defaultMode: 'soil',
+    defaultPulse: false,
+    defaultClimateProfile: 'balanced',
+    growingMediumLabel: 'Silver-Black Mulched Clay-Loam',
+    climateSweetSpot: '22–28°C · 0.8–1.2 kPa VPD',
+    fertigationSummary: 'Subsurface Drip Tape · EC 1.6–2.3 dS/m · pH 6.2',
+    coldChainSummary: '8.5°C · 92% RH · Chilling <7°C',
     mediaPrep: 'Silver-black 30-micron mulch over clay-loam ridges + basal NPK',
     targetYieldKgSqM: 11.2,
     description:
@@ -77,6 +128,17 @@ export const SENSOR_NODE_SPECS = [
   { id: 'S-01', label: 'Probe S-01', zone: 'Topsoil · 15 cm', depthCm: 15, pos: [-3.95, 0.09, 0.9] as const },
   { id: 'S-02', label: 'Probe S-02', zone: 'Root Zone · 30 cm', depthCm: 30, pos: [-1.15, 0.09, -1.8] as const },
   { id: 'S-03', label: 'Probe S-03', zone: 'Subsoil · 45 cm', depthCm: 45, pos: [2.55, 0.09, 0.9] as const },
+];
+
+export const STATION_SENSOR_SPECS = [
+  { id: 'S-01', shortLabel: 'S-01', label: 'Probe S-01', category: 'soil' as const },
+  { id: 'S-02', shortLabel: 'S-02', label: 'Probe S-02', category: 'soil' as const },
+  { id: 'S-03', shortLabel: 'S-03', label: 'Probe S-03', category: 'soil' as const },
+  { id: 'CLIM-01', shortLabel: 'CLIM', label: 'Climate Hub', category: 'climate' as const },
+  { id: 'WTHR-01', shortLabel: 'WTHR', label: 'Weather Mast', category: 'weather' as const },
+  { id: 'CAN-01', shortLabel: 'CAN', label: 'Canopy IR', category: 'canopy' as const },
+  { id: 'FERT-01', shortLabel: 'FERT', label: 'EC/pH Panel', category: 'fertigation' as const },
+  { id: 'GW-01', shortLabel: 'GW', label: 'IoT Gateway', category: 'gateway' as const },
 ];
 
 export const INITIAL_QA_MESSAGES: QAMessage[] = [
@@ -97,15 +159,37 @@ export const QUICK_SCIENTIFIC_PROMPTS = [
   'Why is water draining?',
 ];
 
+function buildSparkline(
+  baseVal: number,
+  historyVals: number[],
+  jitterAmp: number,
+  seedOffset: number,
+): number[] {
+  if (historyVals.length >= 6) {
+    return historyVals.slice(-20);
+  }
+  const out: number[] = [];
+  for (let i = 0; i < 16; i++) {
+    const t = i / 15;
+    const wave = Math.sin(t * Math.PI * 2.1 + seedOffset) * jitterAmp * (1 - t * 0.55);
+    out.push(Number((baseVal - jitterAmp * 0.35 * (1 - t) + wave).toFixed(2)));
+  }
+  out[out.length - 1] = Number(baseVal.toFixed(2));
+  return out;
+}
+
 export function computeProbeReadings(
   physics: PhysicsSnapshot,
   params: SimulationState,
 ): SensorNodeTelemetry[] {
-  const profile = SOIL_PROFILES[params.soilType];
+  const profile = getEffectiveSubstrateProfile(params.soilType, params.modelId);
   const isNft = params.modelId === 'hydroponic-nft';
+  const isStrawberry = params.modelId === 'strawberry-cocopeat';
   const ambientSurface = physics.climate.tempC;
+  const hist = physics.history ?? [];
+  const vwcScaleMax = isStrawberry ? 85 : 50;
 
-  return SENSOR_NODE_SPECS.map((spec) => {
+  return SENSOR_NODE_SPECS.map((spec, idx) => {
     const vwc =
       spec.depthCm <= 15
         ? physics.topsoilVwc
@@ -128,9 +212,44 @@ export function computeProbeReadings(
             (spec.depthCm === 15 ? 0.2 : spec.depthCm === 45 ? -0.2 : 0)
           ).toFixed(1),
         )
-      : Number(
-          (ambientSurface - spec.depthCm * 0.065 - (vwc / profile.satPct) * 1.1).toFixed(1),
-        );
+      : isStrawberry
+        ? Number((ambientSurface - 1.6 - (vwc / profile.satPct) * 1.4).toFixed(1))
+        : Number(
+            (ambientSurface - spec.depthCm * 0.065 - (vwc / profile.satPct) * 1.1).toFixed(1),
+          );
+
+    const optMin = isNft
+      ? 60
+      : Math.round(((isStrawberry ? profile.pwpPct + 14 : profile.pwpPct) / vwcScaleMax) * 100);
+    const optMax = isNft ? 94 : Math.round((profile.fcPct / vwcScaleMax) * 100);
+    const gaugePct = Math.max(2, Math.min(100, (vwc / vwcScaleMax) * 100));
+    const status: 'Optimal' | 'Watch' | 'Stress' = isNft
+      ? physics.rootOxygenPct < 58
+        ? 'Stress'
+        : 'Optimal'
+      : isStrawberry
+        ? vwc < 36 || vwc > 70 || ecDsM > 1.85
+          ? 'Stress'
+          : vwc < 46 || vwc > 64 || ecDsM > 1.6
+            ? 'Watch'
+            : 'Optimal'
+        : vwc < profile.pwpPct + 2.5 || vwc > profile.satPct - 2.5
+          ? 'Stress'
+          : vwc < profile.fcPct - 5.5 || vwc > profile.fcPct + 4.0
+            ? 'Watch'
+            : 'Optimal';
+
+    const histSeries = hist.map((h) =>
+      spec.depthCm <= 15 ? h.top : spec.depthCm <= 35 ? h.loam : h.sub,
+    );
+    const sparkline = buildSparkline(vwc, histSeries, 1.4, idx * 1.7);
+    const deltaVal =
+      sparkline.length >= 2 ? sparkline[sparkline.length - 1] - sparkline[0] : 0;
+    const trendDelta =
+      Math.abs(deltaVal) < 0.15
+        ? 'Steady'
+        : `${deltaVal > 0 ? '+' : ''}${deltaVal.toFixed(1)}%`;
+
     return {
       id: spec.id,
       label: spec.label,
@@ -140,14 +259,280 @@ export function computeProbeReadings(
           : spec.depthCm === 30
             ? 'Root Mat'
             : 'Return Sump'
-        : spec.zone,
-      depthCm: spec.depthCm,
+        : isStrawberry
+          ? spec.depthCm === 15
+            ? 'Upper Coir · 5 cm'
+            : spec.depthCm === 30
+              ? 'Crown Slab · 12 cm'
+              : 'Gutter Leachate'
+          : spec.zone,
+      depthCm: isStrawberry ? (spec.depthCm === 15 ? 5 : spec.depthCm === 30 ? 12 : 18) : spec.depthCm,
       moisturePct: vwc,
       matricKpa,
       ecDsM,
       tempC,
+      category: 'soil',
+      status,
+      rssiDbm: -64 - idx * 3,
+      batteryPct: Math.max(76, Math.min(100, Math.round(92 + (physics.climate.solarWm2 / 900) * 8 - idx * 2))),
+      primaryLabel: isNft
+        ? 'Film Hydration'
+        : isStrawberry
+          ? 'Coir Slab VWC'
+          : 'Volumetric Water (VWC)',
+      primaryValue: vwc.toFixed(1),
+      primaryUnit: '%',
+      gaugePct,
+      optimalMinPct: Math.min(88, Math.max(12, optMin)),
+      optimalMaxPct: Math.min(96, Math.max(30, optMax)),
+      trendDelta,
+      sparkline,
+      metrics: [
+        {
+          label: 'Matric',
+          value: `${matricKpa} kPa`,
+          tone: Math.abs(matricKpa) > 55 ? 'alert' : Math.abs(matricKpa) > 35 ? 'warn' : 'nominal',
+        },
+        {
+          label: isStrawberry ? 'Drain EC' : 'Pore EC',
+          value: `${ecDsM.toFixed(2)} dS/m`,
+          tone:
+            ecDsM > (isStrawberry ? 1.85 : 3.2)
+              ? 'alert'
+              : ecDsM > (isStrawberry ? 1.55 : 2.6)
+                ? 'warn'
+                : 'nominal',
+        },
+        {
+          label: 'Temp',
+          value: `${tempC.toFixed(1)}°C`,
+          tone: tempC > (isStrawberry ? 25 : 30) ? 'warn' : 'nominal',
+        },
+        {
+          label: 'Root O₂',
+          value: `${Math.round(physics.rootOxygenPct)}%`,
+          tone: physics.rootOxygenPct < 55 ? 'alert' : physics.rootOxygenPct < 70 ? 'warn' : 'nominal',
+        },
+      ],
     };
   });
+}
+
+export function computeAllSensorReadings(
+  physics: PhysicsSnapshot,
+  params: SimulationState,
+): SensorNodeTelemetry[] {
+  const probes = computeProbeReadings(physics, params);
+  const clim = physics.climate;
+  const hist = physics.history ?? [];
+  const climHist = physics.climateHistory ?? [];
+
+  const dewPointC = Number(clim.dewPointC.toFixed(1));
+  const vpd = clim.vpdKpa;
+  const vpdStatus: 'Optimal' | 'Watch' | 'Stress' =
+    vpd >= 0.7 && vpd <= 1.25 ? 'Optimal' : vpd >= 0.45 && vpd <= 1.6 ? 'Watch' : 'Stress';
+
+  const climNode: SensorNodeTelemetry = {
+    id: 'CLIM-01',
+    label: 'Climate Hub CLIM-01',
+    zone: 'Aspirated Canopy Air',
+    depthCm: 0,
+    moisturePct: Math.round(clim.rhPct),
+    matricKpa: 0,
+    ecDsM: physics.ecDsM,
+    tempC: Number(clim.tempC.toFixed(1)),
+    category: 'climate',
+    status: vpdStatus,
+    rssiDbm: -52,
+    batteryPct: 100,
+    primaryLabel: 'Vapor Pressure Deficit (VPD)',
+    primaryValue: vpd.toFixed(2),
+    primaryUnit: 'kPa',
+    gaugePct: Math.min(100, Math.max(4, (vpd / 2.2) * 100)),
+    optimalMinPct: 32,
+    optimalMaxPct: 58,
+    trendDelta: clim.fansActive ? 'Cooling ON' : clim.foggerActive ? 'Fogging ON' : 'Balanced',
+    sparkline: buildSparkline(vpd, climHist.map((h) => h.vpdKpa), 0.14, 0.6),
+    metrics: [
+      { label: 'Air Temp', value: `${clim.tempC.toFixed(1)}°C`, tone: clim.tempC > 32 ? 'alert' : clim.tempC > 29 ? 'warn' : 'nominal' },
+      { label: 'Humidity', value: `${Math.round(clim.rhPct)}% RH`, tone: clim.rhPct > 84 ? 'warn' : 'nominal' },
+      { label: 'CO₂ NDIR', value: `${Math.round(clim.co2Ppm)} ppm`, tone: clim.co2Ppm < 360 ? 'warn' : 'nominal' },
+      { label: 'PAR / Dew', value: `${Math.round(clim.parUmol)} · ${dewPointC}°C`, tone: 'nominal' },
+    ],
+  };
+
+  const windKmh = Number(((clim.windMs ?? 2.2) * 3.6).toFixed(1));
+  const baroHpa = Number(
+    (
+      (clim.pressureKpa ?? 101.32) * 10 -
+      (clim.rainMmHr ?? 0) * 0.8 -
+      (clim.cloudCoverPct ?? 0) * 0.02
+    ).toFixed(1),
+  );
+  const uvIndex = Number(Math.max(0, (clim.solarWm2 / 950) * 9.5).toFixed(1));
+  const outdoorTemp = Number(clim.outsideTempC.toFixed(1));
+
+  const weatherNode: SensorNodeTelemetry = {
+    id: 'WTHR-01',
+    label: 'Weather Mast WTHR-01',
+    zone: 'Exterior Ag-Met Station',
+    depthCm: 0,
+    moisturePct: Math.round(clim.outsideRhPct),
+    matricKpa: 0,
+    ecDsM: 0,
+    tempC: outdoorTemp,
+    category: 'weather',
+    status: (clim.rainMmHr ?? 0) > 6 || windKmh > 28 ? 'Watch' : 'Optimal',
+    rssiDbm: -61,
+    batteryPct: Math.min(100, Math.round(94 + (clim.solarWm2 / 900) * 6)),
+    primaryLabel: 'Global Solar Pyranometer',
+    primaryValue: `${Math.round(clim.solarWm2)}`,
+    primaryUnit: 'W/m²',
+    gaugePct: Math.min(100, Math.max(2, (clim.solarWm2 / 1000) * 100)),
+    optimalMinPct: 35,
+    optimalMaxPct: 82,
+    trendDelta: (clim.rainMmHr ?? 0) > 0.2 ? `Rain ${clim.rainMmHr.toFixed(1)}mm/h` : `UV ${uvIndex}`,
+    sparkline: buildSparkline(clim.solarWm2, [], 65, 2.3),
+    metrics: [
+      { label: 'Outdoor', value: `${outdoorTemp}°C`, tone: outdoorTemp > 35 ? 'warn' : 'nominal' },
+      { label: 'Wind SW', value: `${windKmh} km/h`, tone: windKmh > 25 ? 'warn' : 'nominal' },
+      { label: 'Tipping Rain', value: `${(clim.rainMmHr ?? 0).toFixed(1)} mm/h`, tone: (clim.rainMmHr ?? 0) > 4 ? 'warn' : 'nominal' },
+      { label: 'Barometer', value: `${baroHpa} hPa`, tone: 'nominal' },
+    ],
+  };
+
+  // Canopy IR Thermometer & Leaf Wetness (CWSI & Dew Risk)
+  const transpirationCool =
+    physics.healthState === 'DRY STRESS'
+      ? -0.4
+      : physics.healthState === 'OVER-SATURATED'
+        ? 0.5
+        : 1.85;
+  const leafTempC = Number((clim.tempC - transpirationCool + (clim.solarWm2 / 900) * 0.7).toFixed(1));
+  const deltaT = Number((leafTempC - clim.tempC).toFixed(1));
+  const cwsi = Number(Math.max(0.05, Math.min(0.95, (deltaT + 2.4) / 4.2)).toFixed(2));
+  const leafWetnessPct = Math.round(
+    Math.min(
+      100,
+      Math.max(
+        4,
+        (clim.rhPct > 76 ? (clim.rhPct - 74) * 3.2 : 6) +
+          (clim.foggerActive ? 28 : 0) +
+          (leafTempC <= dewPointC + 1.4 ? 32 : 0),
+      ),
+    ),
+  );
+  const canopyStatus: 'Optimal' | 'Watch' | 'Stress' =
+    cwsi > 0.68 || leafWetnessPct > 78 ? 'Stress' : cwsi > 0.45 || leafWetnessPct > 55 ? 'Watch' : 'Optimal';
+
+  const canopyNode: SensorNodeTelemetry = {
+    id: 'CAN-01',
+    label: 'Canopy IR & Wetness CAN-01',
+    zone: 'Bed 2 Foliage Micro-Zone',
+    depthCm: 0,
+    moisturePct: leafWetnessPct,
+    matricKpa: 0,
+    ecDsM: physics.ecDsM,
+    tempC: leafTempC,
+    category: 'canopy',
+    status: canopyStatus,
+    rssiDbm: -57,
+    batteryPct: 91,
+    primaryLabel: 'Crop Water Stress Index (CWSI)',
+    primaryValue: cwsi.toFixed(2),
+    primaryUnit: 'idx',
+    gaugePct: Math.min(100, Math.max(4, cwsi * 100)),
+    optimalMinPct: 8,
+    optimalMaxPct: 38,
+    trendDelta: `ΔT ${deltaT > 0 ? '+' : ''}${deltaT}°C`,
+    sparkline: buildSparkline(cwsi, [], 0.08, 3.1),
+    metrics: [
+      { label: 'IR Leaf Temp', value: `${leafTempC}°C`, tone: deltaT > 0.6 ? 'alert' : 'nominal' },
+      { label: 'Leaf − Air', value: `${deltaT > 0 ? '+' : ''}${deltaT}°C`, tone: deltaT > 0.5 ? 'warn' : 'nominal' },
+      { label: 'Leaf Wetness', value: `${leafWetnessPct}%`, tone: leafWetnessPct > 75 ? 'alert' : leafWetnessPct > 52 ? 'warn' : 'nominal' },
+      { label: 'Dew Risk', value: leafWetnessPct > 72 ? 'Fungal Risk' : leafWetnessPct > 48 ? 'Moderate' : 'Dry Leaf', tone: leafWetnessPct > 72 ? 'alert' : leafWetnessPct > 48 ? 'warn' : 'nominal' },
+    ],
+  };
+
+  // Fertigation Inline EC / pH / ORP Analyzer
+  const targetEc = physics.activeTargetEc ?? params.targetEc ?? 2.0;
+  const inlineEc = Number(physics.ecDsM.toFixed(2));
+  const inlinePh = Number(physics.rootPh.toFixed(2));
+  const orpMv = Math.round(315 + (physics.irrigationActive ? 28 : 0) - (inlinePh - 6.0) * 35);
+  const dosingMlMin = physics.irrigationActive ? Math.round(params.flow * 11.5) : 0;
+  const fertStatus: 'Optimal' | 'Watch' | 'Stress' =
+    inlineEc > 3.1 || inlinePh < 5.4 || inlinePh > 6.8
+      ? 'Stress'
+      : Math.abs(inlineEc - targetEc) > 0.65
+        ? 'Watch'
+        : 'Optimal';
+
+  const ecHistoryVals = hist
+    .map((h) => h.ec)
+    .filter((v): v is number => typeof v === 'number');
+
+  const fertNode: SensorNodeTelemetry = {
+    id: 'FERT-01',
+    label: 'Fertigation Analyzer FERT-01',
+    zone: 'Venturi Main Line Skid',
+    depthCm: 0,
+    moisturePct: Math.round(physics.cisternLevelPct),
+    matricKpa: 0,
+    ecDsM: inlineEc,
+    tempC: Number((clim.tempC - 2.6).toFixed(1)),
+    category: 'fertigation',
+    status: fertStatus,
+    rssiDbm: -49,
+    batteryPct: 100,
+    primaryLabel: 'Inline Nutrient EC',
+    primaryValue: inlineEc.toFixed(2),
+    primaryUnit: 'dS/m',
+    gaugePct: Math.min(100, Math.max(4, (inlineEc / 4.0) * 100)),
+    optimalMinPct: 38,
+    optimalMaxPct: 62,
+    trendDelta: physics.irrigationActive ? `Dosing ${dosingMlMin} mL/m` : 'Standby',
+    sparkline: buildSparkline(inlineEc, ecHistoryVals, 0.12, 4.2),
+    metrics: [
+      { label: 'Inline pH', value: `${inlinePh.toFixed(2)} pH`, tone: inlinePh < 5.5 || inlinePh > 6.7 ? 'alert' : 'nominal' },
+      { label: 'ORP Redox', value: `${orpMv} mV`, tone: 'nominal' },
+      { label: 'Line Flow', value: physics.irrigationActive ? `${(params.flow * 3.6).toFixed(1)} L/h` : '0.0 L/h', tone: 'nominal' },
+      { label: 'Cistern', value: `${Math.round(physics.cisternLevelPct)}%`, tone: physics.cisternLevelPct < 25 ? 'alert' : 'nominal' },
+    ],
+  };
+
+  // LoRaWAN IoT Edge Gateway
+  const activeNodes = 7;
+  const avgRssi = -58;
+  const gatewayNode: SensorNodeTelemetry = {
+    id: 'GW-01',
+    label: 'LoRaWAN Gateway GW-01',
+    zone: 'Polyhouse East Post · 868/915 MHz',
+    depthCm: 0,
+    moisturePct: 100,
+    matricKpa: 0,
+    ecDsM: 0,
+    tempC: Number((clim.tempC + 2.4).toFixed(1)),
+    category: 'gateway',
+    status: 'Optimal',
+    rssiDbm: avgRssi,
+    batteryPct: 100,
+    primaryLabel: 'Mesh Nodes Online',
+    primaryValue: `${activeNodes}/${activeNodes}`,
+    primaryUnit: 'RX OK',
+    gaugePct: 100,
+    optimalMinPct: 80,
+    optimalMaxPct: 100,
+    trendDelta: '99.8% Uptime',
+    sparkline: buildSparkline(99.6, [], 0.3, 5.4),
+    metrics: [
+      { label: 'Mean RSSI', value: `${avgRssi} dBm`, tone: 'nominal' },
+      { label: 'Solar Bus', value: `${physics.solarKw.toFixed(2)} kW`, tone: 'nominal' },
+      { label: 'Load Draw', value: `${physics.powerDrawKw.toFixed(2)} kW`, tone: 'nominal' },
+      { label: 'Interlock', value: physics.boosterInterlockTripped ? 'Dry-Run Trip' : physics.transferPumpActive ? 'Refilling M2' : 'Nominal', tone: physics.boosterInterlockTripped ? 'alert' : 'nominal' },
+    ],
+  };
+
+  return [...probes, climNode, weatherNode, canopyNode, fertNode, gatewayNode];
 }
 
 export function computePlantTelemetry(
@@ -157,12 +542,15 @@ export function computePlantTelemetry(
   state: SimulationState,
 ): PlantTelemetry {
   const isNft = state.modelId === 'hydroponic-nft';
+  const isStrawberry = state.modelId === 'strawberry-cocopeat';
   const isPepper = state.modelId === 'open-furrow';
   const cropName = isNft
     ? 'Butterhead Lettuce'
-    : isPepper
-      ? 'Sweet Bell Pepper'
-      : 'Polyhouse Tomato';
+    : isStrawberry
+      ? 'Tabletop Strawberry'
+      : isPepper
+        ? 'Sweet Bell Pepper'
+        : 'Polyhouse Tomato';
 
   // Microclimate gradient along bed: slot 6 is near cooling pad (cooler/lower VPD), slot 1 near exhaust fans (slightly warmer/higher VPD)
   const slotNorm = (6 - slotIndex) / 5; // 0 at pad, 1 at fan
@@ -172,8 +560,8 @@ export function computePlantTelemetry(
   // Ball-Berry stomatal conductance (mmol H2O m-2 s-1) governed by PAR, VPD, and root matric potential
   const lightOpen = 45 + Math.min(480, physics.climate.parUmol * 0.48);
   const vpdLimitation =
-    physics.climate.vpdKpa > 1.35
-      ? Math.max(0.45, 1 - (physics.climate.vpdKpa - 1.35) * 0.35)
+    physics.climate.vpdKpa > (isStrawberry ? 1.15 : 1.35)
+      ? Math.max(0.45, 1 - (physics.climate.vpdKpa - (isStrawberry ? 1.15 : 1.35)) * 0.35)
       : 1.0;
   const waterStress =
     physics.healthState === 'DRY STRESS'
@@ -186,13 +574,13 @@ export function computePlantTelemetry(
   );
 
   // Per-plant transpiration (g H2O / plant / hr) scaled by canopy area & micro-VPD
-  const canopyAreaSqM = isNft ? 0.085 : 0.36;
+  const canopyAreaSqM = isNft ? 0.085 : isStrawberry ? 0.13 : 0.36;
   const leafTranspirationGhr = Number(
     (physics.etMmHr * 1000 * canopyAreaSqM * 0.42 * microVpdMultiplier * edgeFactor).toFixed(1),
   );
 
-  const maxHeightCm = isNft ? 24 : isPepper ? 88 : 175;
-  const heightCm = Math.round(12 + (maxHeightCm - 12) * Math.pow(physics.growthProgress, 0.85));
+  const maxHeightCm = isNft ? 24 : isStrawberry ? 34 : isPepper ? 88 : 175;
+  const heightCm = Math.round(10 + (maxHeightCm - 10) * Math.pow(physics.growthProgress, 0.85));
 
   const turgorStatus: PlantTelemetry['turgorStatus'] =
     physics.healthState === 'DRY STRESS'
@@ -207,6 +595,18 @@ export function computePlantTelemetry(
     const headGrams = Math.round(28 + 235 * Math.pow(physics.growthProgress, 1.15));
     qualityMetricLabel = 'Head Mass';
     qualityMetricValue = `${headGrams} g`;
+  } else if (isStrawberry) {
+    const coolNightBonus = Math.max(0, (23 - physics.climate.tempC) * 0.2);
+    const brix = Number(
+      (
+        6.4 +
+        Math.max(0, physics.growthProgress - 0.35) * 4.8 +
+        coolNightBonus -
+        Math.max(0, physics.ecDsM - 1.8) * 0.65
+      ).toFixed(1),
+    );
+    qualityMetricLabel = 'Berry Brix';
+    qualityMetricValue = `${brix} °Brix`;
   } else {
     const ecBoost = Math.max(0, (physics.ecDsM - 1.8) * 0.45);
     const brix = Number(
@@ -245,7 +645,7 @@ export function getScientificDiagnosis(
 ): string {
   const q = question.toLowerCase();
   const isNft = params.modelId === 'hydroponic-nft';
-  const profile = SOIL_PROFILES[params.soilType];
+  const profile = getEffectiveSubstrateProfile(params.soilType, params.modelId);
   const calendar = CULTIVATION_PLANS[params.modelId];
   const activeStage =
     calendar.stages.find((s) => s.id === physics.cropStage) ?? calendar.stages[0];
@@ -451,7 +851,7 @@ export function getLiveActionAlert(
 ): LiveActionAlert {
   const isNft = simState.modelId === 'hydroponic-nft';
   const isOpenField = simState.modelId === 'open-furrow';
-  const profile = SOIL_PROFILES[simState.soilType];
+  const profile = getEffectiveSubstrateProfile(simState.soilType, simState.modelId);
 
   if (simState.fertigationMode === 'flush') {
     return {

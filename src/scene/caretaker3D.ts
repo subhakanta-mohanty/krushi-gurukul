@@ -9,9 +9,21 @@ import {
 import {
   FARM_TO_FPO_WAYPOINTS,
   getFarmActorGroundY,
+  WH_BAY1_WORLD_X,
+  WH_BAY2_WORLD_X,
+  WH_COLD_DOOR_WORLD_X,
+  WH_COLD_DOOR_WORLD_Z,
+  WH_D,
+  WH_INTERNAL_DOOR_WORLD_X,
+  WH_INTERNAL_DOOR_WORLD_Z,
+  WH_STAFF_DOOR_WORLD_X,
   WH_STORAGE_DROP_X,
   WH_STORAGE_DROP_Z,
+  WH_W,
+  WH_WORLD_X,
+  WH_WORLD_Z,
 } from './farmRoadPath';
+import { FpoDoorId } from '../types/classroom';
 
 /**
  * Articulated 3D Polyhouse Caretaker ("Ramesh") with:
@@ -172,8 +184,8 @@ function resolveCollisions(
   isOpenFurrow: boolean,
   doorsLocked: boolean,
 ): { x: number; z: number } {
-  let rx = THREE.MathUtils.clamp(x, -28.5, 13.5);
-  let rz = THREE.MathUtils.clamp(z, -7.2, 31.8);
+  let rx = THREE.MathUtils.clamp(x, -48.0, 14.5);
+  let rz = THREE.MathUtils.clamp(z, -8.5, 48.0);
 
   // Two passes resolve corner junctions cleanly without jitter
   for (let pass = 0; pass < 2; pass++) {
@@ -233,9 +245,10 @@ export function resolveWalkCollisions(
   isOpenFurrow: boolean,
   doorsLocked: boolean,
   radius = 0.28,
+  fpoDoorFracs?: Record<FpoDoorId, number>,
 ): { x: number; z: number } {
-  let rx = THREE.MathUtils.clamp(nextX, -29.5, 22);
-  let rz = THREE.MathUtils.clamp(nextZ, -18, 32.5);
+  let rx = THREE.MathUtils.clamp(nextX, -52.0, 24.0);
+  let rz = THREE.MathUtils.clamp(nextZ, -20.0, 52.0);
 
   // Prevent single-step tunneling across solid polyhouse walls when walking quickly
   if (!isOpenFurrow) {
@@ -261,6 +274,89 @@ export function resolveWalkCollisions(
     }
   }
 
+  // Mega FPO Packhouse & Cold Storage (26m x 20m) perimeter walls + internal PUF partition + 5 door openings
+  const fpoWest = WH_WORLD_X - WH_W / 2;
+  const fpoEast = WH_WORLD_X + WH_W / 2;
+  const fpoBack = WH_WORLD_Z - WH_D / 2;
+  const fpoFront = WH_COLD_DOOR_WORLD_Z;
+  const fpoPartX = WH_INTERNAL_DOOR_WORLD_X;
+
+  const coldOpen = (fpoDoorFracs?.['cold-blast'] ?? 1) > 0.35;
+  const staffOpen = (fpoDoorFracs?.['staff-entry'] ?? 0) > 0.35;
+  const bay1Open = (fpoDoorFracs?.['bay-1'] ?? 0) > 0.35;
+  const bay2Open = (fpoDoorFracs?.['bay-2'] ?? 0) > 0.35;
+  const internalOpen = (fpoDoorFracs?.['internal-partition'] ?? 0) > 0.35;
+
+  const inFpoZBand =
+    (prevZ > fpoBack - radius && prevZ < fpoFront + radius) ||
+    (rz > fpoBack - radius && rz < fpoFront + radius);
+  const inFpoXBand =
+    (prevX > fpoWest - radius && prevX < fpoEast + radius) ||
+    (rx > fpoWest - radius && rx < fpoEast + radius);
+
+  // Anti-tunneling across FPO exterior & partition walls
+  if (inFpoZBand) {
+    if (prevX < fpoWest && rx >= fpoWest - radius) rx = fpoWest - radius - 0.02;
+    if (prevX > fpoWest && rx <= fpoWest + radius) rx = fpoWest + radius + 0.02;
+    if (prevX > fpoEast && rx <= fpoEast + radius) rx = fpoEast + radius + 0.02;
+    if (prevX < fpoEast && rx >= fpoEast - radius) rx = fpoEast - radius - 0.02;
+
+    const inInternalDoor =
+      internalOpen && Math.abs(rz - WH_INTERNAL_DOOR_WORLD_Z) < 1.02;
+    if (!inInternalDoor && rz > fpoBack + 0.1 && rz < fpoFront - 0.1) {
+      if (prevX < fpoPartX && rx >= fpoPartX - radius) rx = fpoPartX - radius - 0.02;
+      if (prevX > fpoPartX && rx <= fpoPartX + radius) rx = fpoPartX + radius + 0.02;
+    }
+  }
+
+  if (inFpoXBand) {
+    // Rear solid wall
+    if (prevZ < fpoBack && rz >= fpoBack - radius) rz = fpoBack - radius - 0.02;
+    if (prevZ > fpoBack && rz <= fpoBack + radius) rz = fpoBack + radius + 0.02;
+
+    // Front wall with 4 articulated doorways
+    const inFrontFpoDoor =
+      (coldOpen && Math.abs(rx - WH_COLD_DOOR_WORLD_X) < 1.12) ||
+      (staffOpen && Math.abs(rx - WH_STAFF_DOOR_WORLD_X) < 0.44) ||
+      (bay1Open && Math.abs(rx - WH_BAY1_WORLD_X) < 1.12) ||
+      (bay2Open && Math.abs(rx - WH_BAY2_WORLD_X) < 1.12);
+    if (!inFrontFpoDoor) {
+      if (prevZ > fpoFront && rz <= fpoFront + radius) rz = fpoFront + radius + 0.02;
+      if (prevZ < fpoFront && rz >= fpoFront - radius) rz = fpoFront - radius - 0.02;
+    }
+  }
+
+  // Dynamic FPO wall slabs for smooth corner wall-sliding
+  const fpoWallBoxes: Array<[number, number, number, number]> = [
+    [fpoWest - 0.18, fpoWest + 0.18, fpoBack - 0.12, fpoFront + 0.12], // West wall
+    [fpoEast - 0.18, fpoEast + 0.18, fpoBack - 0.12, fpoFront + 0.12], // East wall
+    [fpoWest - 0.12, fpoEast + 0.12, fpoBack - 0.18, fpoBack + 0.18], // Rear wall
+    // Front wall solid segments between the 4 doors
+    [fpoWest - 0.12, WH_COLD_DOOR_WORLD_X - 1.25, fpoFront - 0.16, fpoFront + 0.16],
+    [WH_COLD_DOOR_WORLD_X + 1.25, WH_STAFF_DOOR_WORLD_X - 0.52, fpoFront - 0.16, fpoFront + 0.16],
+    [WH_STAFF_DOOR_WORLD_X + 0.52, WH_BAY1_WORLD_X - 1.25, fpoFront - 0.16, fpoFront + 0.16],
+    [WH_BAY1_WORLD_X + 1.25, WH_BAY2_WORLD_X - 1.25, fpoFront - 0.16, fpoFront + 0.16],
+    [WH_BAY2_WORLD_X + 1.25, fpoEast + 0.12, fpoFront - 0.16, fpoFront + 0.16],
+    // Internal partition wall north & south of pass-through door
+    [fpoPartX - 0.14, fpoPartX + 0.14, fpoBack + 0.05, WH_INTERNAL_DOOR_WORLD_Z - 1.15],
+    [fpoPartX - 0.14, fpoPartX + 0.14, WH_INTERNAL_DOOR_WORLD_Z + 1.15, fpoFront - 0.05],
+  ];
+  if (!coldOpen) {
+    fpoWallBoxes.push([WH_COLD_DOOR_WORLD_X - 1.25, WH_COLD_DOOR_WORLD_X + 1.25, fpoFront - 0.14, fpoFront + 0.14]);
+  }
+  if (!staffOpen) {
+    fpoWallBoxes.push([WH_STAFF_DOOR_WORLD_X - 0.52, WH_STAFF_DOOR_WORLD_X + 0.52, fpoFront - 0.14, fpoFront + 0.14]);
+  }
+  if (!bay1Open) {
+    fpoWallBoxes.push([WH_BAY1_WORLD_X - 1.25, WH_BAY1_WORLD_X + 1.25, fpoFront - 0.14, fpoFront + 0.14]);
+  }
+  if (!bay2Open) {
+    fpoWallBoxes.push([WH_BAY2_WORLD_X - 1.25, WH_BAY2_WORLD_X + 1.25, fpoFront - 0.14, fpoFront + 0.14]);
+  }
+  if (!internalOpen) {
+    fpoWallBoxes.push([fpoPartX - 0.14, fpoPartX + 0.14, WH_INTERNAL_DOOR_WORLD_Z - 1.15, WH_INTERNAL_DOOR_WORLD_Z + 1.15]);
+  }
+
   for (let pass = 0; pass < 2; pass++) {
     for (let i = 0; i < STATIC_BOXES.length; i++) {
       const b = STATIC_BOXES[i];
@@ -272,6 +368,25 @@ export function resolveWalkCollisions(
       const minZ = b.minZ - radius;
       const maxZ = b.maxZ + radius;
 
+      if (rx > minX && rx < maxX && rz > minZ && rz < maxZ) {
+        const pushLeft = rx - minX;
+        const pushRight = maxX - rx;
+        const pushBack = rz - minZ;
+        const pushFront = maxZ - rz;
+        const minPush = Math.min(pushLeft, pushRight, pushBack, pushFront);
+        if (minPush === pushLeft) rx = minX;
+        else if (minPush === pushRight) rx = maxX;
+        else if (minPush === pushBack) rz = minZ;
+        else rz = maxZ;
+      }
+    }
+
+    for (let i = 0; i < fpoWallBoxes.length; i++) {
+      const wb = fpoWallBoxes[i];
+      const minX = wb[0] - radius;
+      const maxX = wb[1] + radius;
+      const minZ = wb[2] - radius;
+      const maxZ = wb[3] + radius;
       if (rx > minX && rx < maxX && rz > minZ && rz < maxZ) {
         const pushLeft = rx - minX;
         const pushRight = maxX - rx;

@@ -2,7 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { computeProbeReadings, FARM_MODEL_PRESETS, getLiveActionAlert } from '../data/agronomyData';
 import { BUILTIN_CONTROL_RECIPES, CustomControlRecipe } from '../data/guidePlaybookData';
 import { CULTIVATION_PLANS, parseStageTargetEc } from '../simulation/cropCultivation';
-import { buildSoilRetentionCurvePoints, SOIL_PROFILES } from '../simulation/soilPhysics';
+import {
+  buildSoilRetentionCurvePoints,
+  getEffectiveSubstrateProfile,
+} from '../simulation/soilPhysics';
 import {
   AnalyticsChartTab,
   classifyVpdColor,
@@ -179,8 +182,10 @@ export function LabControlsCard({
   useEffect(() => {
     setHoverIdx(null);
   }, [simState.modelId, simState.soilType]);
-  const profile = SOIL_PROFILES[simState.soilType];
+  const profile = getEffectiveSubstrateProfile(simState.soilType, simState.modelId);
   const isNft = simState.modelId === 'hydroponic-nft';
+  const isStrawberry = simState.modelId === 'strawberry-cocopeat';
+  const isSoilless = isNft || isStrawberry;
   const isOpenField = simState.modelId === 'open-furrow';
   const preset =
     FARM_MODEL_PRESETS.find((p) => p.id === simState.modelId) ?? FARM_MODEL_PRESETS[0];
@@ -191,8 +196,8 @@ export function LabControlsCard({
   const ecInRange = physics.ecDsM >= stageEc.min - 0.1 && physics.ecDsM <= stageEc.max + 0.1;
 
   const retentionCurve = useMemo(
-    () => buildSoilRetentionCurvePoints(simState.soilType),
-    [simState.soilType],
+    () => buildSoilRetentionCurvePoints(simState.soilType, simState.modelId),
+    [simState.soilType, simState.modelId],
   );
 
   const csvCell = (val: string | number) => {
@@ -403,17 +408,23 @@ export function LabControlsCard({
         { label: 'Root Mat', vwc: physics.loamVwc },
         { label: 'Return Sump', vwc: physics.subsoilVwc },
       ]
-    : [
-        { label: 'Topsoil', vwc: physics.topsoilVwc },
-        { label: 'Root Zone', vwc: physics.loamVwc },
-        { label: 'Subsoil', vwc: physics.subsoilVwc },
-      ];
+    : isStrawberry
+      ? [
+          { label: 'Upper Coir', vwc: physics.topsoilVwc },
+          { label: 'Crown Slab', vwc: physics.loamVwc },
+          { label: 'Drain Zone', vwc: physics.subsoilVwc },
+        ]
+      : [
+          { label: 'Topsoil', vwc: physics.topsoilVwc },
+          { label: 'Root Zone', vwc: physics.loamVwc },
+          { label: 'Subsoil', vwc: physics.subsoilVwc },
+        ];
 
   const liveActionAlert = getLiveActionAlert(physics, simState);
 
   const pts = physics.history;
-  const maxY = 55;
-  const minY = 5;
+  const maxY = isStrawberry ? 86 : 55;
+  const minY = isStrawberry ? 15 : 5;
   const chartW = 280;
   const chartH = 78;
   const toY = (val: number) => {
@@ -919,7 +930,11 @@ export function LabControlsCard({
                   Soil, Recipes &amp; Scenarios
                 </span>
                 <span className="font-mono text-[11px] text-light-on-surface-variant tabular-nums">
-                  {isNft ? 'Soilless NFT' : `${profile.name} · ${simState.depth} cm`}
+                  {isNft
+                    ? 'Soilless NFT'
+                    : isStrawberry
+                      ? 'Buffered Coco-Peat · 18 cm slab'
+                      : `${profile.name} · ${simState.depth} cm`}
                 </span>
               </div>
               <span className="material-symbols-outlined text-[18px] text-light-on-surface-variant">
@@ -929,7 +944,7 @@ export function LabControlsCard({
 
             {openGroups.soilRecipes && (
               <div className="flex flex-col gap-2.5 pt-1">
-                {!isNft && (
+                {!isSoilless && (
                   <>
                     <div className="flex flex-col gap-1.5">
                       <div className="flex items-center justify-between gap-2">

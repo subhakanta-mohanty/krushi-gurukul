@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { WH_COLD_DOOR_LOCAL_X, WH_D, WH_H } from './farmRoadPath';
 import { WAREHOUSE_POS } from './packhouseWarehouse3D';
 
 /**
@@ -467,20 +468,19 @@ export function buildCinematicGraphicsRig(opts: {
         uniform vec3 uColor;
 
         void main() {
-          // Soft axial beam falloff (strong near ridge vent / door transom, soft toward floor)
-          float topFade = smoothstep(1.0, 0.82, vUv.y);
-          float botFade = smoothstep(0.0, 0.42, vUv.y);
-          float sideFade = pow(sin(vUv.x * 3.14159265), 1.65);
+          // Ultra-soft Gaussian-style axial & lateral beam falloff (zero hard card edges or stripes)
+          float topFade = smoothstep(1.0, 0.76, vUv.y);
+          float botFade = smoothstep(0.0, 0.52, vUv.y);
+          float sideFade = pow(sin(vUv.x * 3.14159265), 2.5);
 
-          // Grazing-angle edge fade so beam ribbons never look like flat cards
+          // Strong grazing-angle fade so crossed planes smoothly vanish edge-on
           vec3 viewDir = normalize(cameraPosition - vWorldPos);
-          float faceSoft = pow(abs(dot(normalize(vNormalW), viewDir)), 0.55);
+          float faceSoft = pow(abs(dot(normalize(vNormalW), viewDir)), 1.2);
 
-          // Subtle shimmering dust/mist streaks drifting slowly down the beam
-          float streakA = 0.72 + 0.28 * sin(vUv.x * 22.0 + vUv.y * 5.0 - uTime * 0.45);
-          float streakB = 0.80 + 0.20 * sin(vUv.x * 37.0 - vUv.y * 7.5 + uTime * 0.32);
+          // Gentle slow atmospheric shimmer (no harsh high-frequency banding)
+          float shimmer = 0.86 + 0.14 * sin(vUv.y * 3.2 - uTime * 0.35 + vUv.x * 4.0);
 
-          float alpha = topFade * botFade * sideFade * faceSoft * streakA * streakB * uIntensity;
+          float alpha = topFade * botFade * sideFade * faceSoft * shimmer * uIntensity;
           if (alpha < 0.002) discard;
           gl_FragColor = vec4(uColor, alpha);
         }
@@ -593,8 +593,8 @@ export function buildCinematicGraphicsRig(opts: {
     [2.75, polyD + 0.95, 0.82, 0.52, 0.45],
     [polyW + 1.25, 0.4, 0.78, 1.15, 0.12],
     [-polyW - 1.35, -0.5, 0.88, 1.05, -0.2],
-    [WAREHOUSE_POS.x + 0.5, WAREHOUSE_POS.z + 4.4, 1.35, 0.75, 0.18],
-    [WAREHOUSE_POS.x - 2.6, WAREHOUSE_POS.z + 3.2, 1.05, 0.65, -0.4],
+    [WAREHOUSE_POS.x + 1.2, WAREHOUSE_POS.z + WH_D / 2 + 2.4, 1.55, 0.85, 0.18],
+    [WAREHOUSE_POS.x + WH_COLD_DOOR_LOCAL_X - 0.4, WAREHOUSE_POS.z + WH_D / 2 + 1.9, 1.25, 0.72, -0.35],
   ];
   puddleSpecs.forEach(([px, pz, sx, sz, rot]) => {
     const m = new THREE.Mesh(puddleGeo, puddleMat);
@@ -764,7 +764,7 @@ export function buildCinematicGraphicsRig(opts: {
 
   const floodPlacements: Array<{ pos: [number, number, number]; tiltX: number; rotY: number }> = [
     { pos: [0.0, polyH + 0.52, polyD + 0.12], tiltX: -0.45, rotY: 0 },
-    { pos: [WAREHOUSE_POS.x + 0.4, WAREHOUSE_POS.y + 3.4, WAREHOUSE_POS.z + 3.15], tiltX: -0.42, rotY: 0 },
+    { pos: [WAREHOUSE_POS.x + 1.8, WAREHOUSE_POS.y + WH_H - 0.65, WAREHOUSE_POS.z + WH_D / 2 + 0.18], tiltX: -0.42, rotY: 0 },
   ];
 
   const floodCones: THREE.Mesh[] = [];
@@ -932,16 +932,16 @@ export function buildCinematicGraphicsRig(opts: {
       cloudShadowMat.uniforms.uWindOffset.value.set(windDriftX, windDriftZ);
       cloudShadowMesh.visible = isDay && sunDayFactor > 0.08 && cloudCoverFrac > 0.14;
 
-      // 2. Volumetric Sunbeams (God-Rays)
+      // 2. Single Unified Soft Volumetric Sunbeams (clear bright daylight only, zero overcast/dusk streaks)
       const mistBoost =
-        (foggerActive ? 0.62 : 0) +
-        THREE.MathUtils.clamp((rhPct - 68) / 28, 0, 0.42) +
-        (ventOpen ? 0.28 : 0.08);
+        (foggerActive ? 0.38 : 0) +
+        THREE.MathUtils.clamp((rhPct - 72) / 30, 0, 0.22);
+      const clearSun = THREE.MathUtils.smoothstep(sunDayFactor, 0.22, 0.65) * THREE.MathUtils.clamp(1 - cloudCoverFrac * 1.35, 0, 1);
       const beamStrength =
         showPolyhouse && !isOpenFurrow && isDay && !isRaining && !shadeActive
-          ? sunDayFactor * (1 - cloudCoverFrac * 0.72) * (0.024 + mistBoost * 0.048)
+          ? clearSun * (0.016 + mistBoost * 0.024)
           : 0;
-      godRaysGroup.visible = beamStrength > 0.004;
+      godRaysGroup.visible = beamStrength > 0.003;
       if (godRaysGroup.visible) {
         godRayMat.uniforms.uTime.value = elapsed;
         godRayMat.uniforms.uIntensity.value = beamStrength;

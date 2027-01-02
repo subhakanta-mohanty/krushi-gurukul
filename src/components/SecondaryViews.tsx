@@ -5,7 +5,11 @@ import {
   formatSolarClock,
   parseStageTargetEc,
 } from '../simulation/cropCultivation';
-import { SOIL_PROFILES } from '../simulation/soilPhysics';
+import {
+  COCOPEAT_SLAB_PROFILE,
+  getEffectiveSubstrateProfile,
+  SOIL_PROFILES,
+} from '../simulation/soilPhysics';
 import {
   FarmModelId,
   FarmModelPreset,
@@ -30,8 +34,10 @@ export function DataAndSoilGuideView({
   onOpenLab,
 }: DataAndSoilGuideViewProps) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const activeProfile = SOIL_PROFILES[simState.soilType];
+  const activeProfile = getEffectiveSubstrateProfile(simState.soilType, simState.modelId);
   const isNft = simState.modelId === 'hydroponic-nft';
+  const isStrawberry = simState.modelId === 'strawberry-cocopeat';
+  const isSoilless = isNft || isStrawberry;
   const isOpenField = simState.modelId === 'open-furrow';
   const probes = computeProbeReadings(physics, simState);
   const soilRows = Object.values(SOIL_PROFILES);
@@ -82,7 +88,8 @@ export function DataAndSoilGuideView({
       <section className="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-light-outline-variant">
         <div className="flex flex-col gap-1">
           <span className="font-body text-body-md text-light-on-surface-variant tabular-nums">
-            {activePreset.title} · {isNft ? 'Soilless Water Film' : activeProfile.name}
+            {activePreset.title} ·{' '}
+            {isNft ? 'Soilless Water Film' : activeProfile.name}
           </span>
           <h1 className="font-headline text-headline-lg-mobile lg:text-headline-lg text-light-on-surface text-balance">
             Data &amp; Soil
@@ -434,15 +441,17 @@ export function DataAndSoilGuideView({
             Soil Profiles
           </h2>
           <span className="font-body text-body-md text-light-on-surface-variant">
-            {isNft
-              ? 'Applies to Tomato Polyhouse and Mulched Pepper.'
-              : 'Click Use Soil to apply directly in 3D.'}
+            {isStrawberry
+              ? `Buffered Coco-Peat Slabs active (FC ${COCOPEAT_SLAB_PROFILE.fcPct}% · Porosity ${COCOPEAT_SLAB_PROFILE.satPct}% · Ksat ${COCOPEAT_SLAB_PROFILE.kSatCmHr} cm/h). Mineral soil selector applies to soil-bed crops.`
+              : isNft
+                ? 'Applies to Tomato Polyhouse and Mulched Pepper.'
+                : 'Click Use Soil to apply directly in 3D.'}
           </span>
         </header>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 tabular-nums">
           {soilRows.map((row) => {
-            const isActive = !isNft && row.id === simState.soilType;
+            const isActive = !isSoilless && row.id === simState.soilType;
             const scaleMax = 60;
             const pwpLeft = Math.min(100, (row.pwpPct / scaleMax) * 100);
             const fcLeft = Math.min(100, (row.fcPct / scaleMax) * 100);
@@ -515,10 +524,10 @@ export function DataAndSoilGuideView({
 
                 <button
                   type="button"
-                  disabled={isNft}
+                  disabled={isSoilless}
                   onClick={() => onSoilChange(row.id)}
                   className={`w-full px-3 py-2 rounded-sm border font-label text-label-md transition-colors duration-150 ease-out whitespace-nowrap shrink-0 ${
-                    isNft
+                    isSoilless
                       ? 'opacity-40 cursor-not-allowed bg-light-surface-container-low text-light-on-surface-variant border-light-outline-variant'
                       : isActive
                         ? 'bg-light-primary text-light-on-primary border-light-primary cursor-pointer'
@@ -545,16 +554,19 @@ export function FarmModelsView({ activeModelId, onSelectModel }: FarmModelsViewP
   return (
     <div className="flex flex-col gap-6">
       <section className="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-light-outline-variant">
-        <h1 className="font-headline text-headline-lg-mobile lg:text-headline-lg text-light-on-surface text-balance">
-          Farm Setups
-        </h1>
+        <div className="flex flex-col gap-1">
+          <span className="font-body text-body-md text-light-on-surface-variant">
+            Select a crop cycle to reconfigure 3D beds, root-zone physics, growth stages, and FPO cold storage
+          </span>
+          <h1 className="font-headline text-headline-lg-mobile lg:text-headline-lg text-light-on-surface text-balance">
+            Farm Setups &amp; Crop Cycles
+          </h1>
+        </div>
       </section>
 
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
         {FARM_MODEL_PRESETS.map((preset) => {
           const isCurrent = preset.id === activeModelId;
-          const isNftPreset = preset.id === 'hydroponic-nft';
-          const soilProfile = SOIL_PROFILES[preset.defaultSoilType];
           return (
             <article
               key={preset.id}
@@ -580,12 +592,12 @@ export function FarmModelsView({ activeModelId, onSelectModel }: FarmModelsViewP
                       Growing Medium
                     </dt>
                     <dd className="text-light-primary font-body text-body-md mt-0.5">
-                      {isNftPreset ? 'Soilless Water Film' : soilProfile.name}
+                      {preset.growingMediumLabel}
                     </dd>
                   </div>
                   <div>
                     <dt className="font-label text-label-sm text-light-on-surface-variant">
-                      Root Depth
+                      Root Zone
                     </dt>
                     <dd className="text-light-on-surface font-mono text-mono-md mt-0.5 tabular-nums">
                       {preset.rootDepthCm} cm
@@ -593,10 +605,26 @@ export function FarmModelsView({ activeModelId, onSelectModel }: FarmModelsViewP
                   </div>
                   <div className="col-span-2">
                     <dt className="font-label text-label-sm text-light-on-surface-variant">
-                      Watering Setup
+                      Climate Sweet Spot
+                    </dt>
+                    <dd className="text-light-on-surface font-mono text-mono-sm mt-0.5 tabular-nums">
+                      {preset.climateSweetSpot}
+                    </dd>
+                  </div>
+                  <div className="col-span-2">
+                    <dt className="font-label text-label-sm text-light-on-surface-variant">
+                      Fertigation &amp; Delivery
                     </dt>
                     <dd className="text-light-on-surface font-body text-body-md mt-0.5">
-                      {preset.emitterSpacing} ({preset.defaultFlow.toFixed(1)} L/hr)
+                      {preset.fertigationSummary} · {preset.defaultFlow.toFixed(1)} L/hr
+                    </dd>
+                  </div>
+                  <div className="col-span-2">
+                    <dt className="font-label text-label-sm text-light-on-surface-variant">
+                      FPO Cold Chain
+                    </dt>
+                    <dd className="text-sky-300 font-mono text-mono-sm mt-0.5 tabular-nums">
+                      {preset.coldChainSummary}
                     </dd>
                   </div>
                 </dl>

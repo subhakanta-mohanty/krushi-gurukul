@@ -26,11 +26,13 @@ import {
 import { WarehousePanel } from './components/WarehousePanel';
 import {
   applyAutoSetup,
+  CROP_COLD_CHAIN_PROFILES,
   createInitialWarehouseState,
   dispatchBatch,
   harvestTomatoBatch,
   sanitizeWarehouseState,
   stepWarehousePhysics,
+  syncWarehouseForCrop,
   WarehouseState,
 } from './simulation/postHarvestPhysics';
 import {
@@ -74,6 +76,7 @@ import {
   DripMode,
   FarmModelId,
   FertigationMode,
+  LiveTelemetrySample,
   NavSection,
   PhysicsSnapshot,
   PlantTelemetry,
@@ -168,12 +171,6 @@ const DEFAULT_SIM_STATE: SimulationState = {
   useLiveWeather: false,
 };
 
-const QUICK_FARM_TABS: Array<{ id: FarmModelId; shortLabel: string }> = [
-  { id: 'polyhouse-drip', shortLabel: 'Tomato Polyhouse' },
-  { id: 'hydroponic-nft', shortLabel: 'Hydroponic NFT' },
-  { id: 'open-furrow', shortLabel: 'Mulched Pepper' },
-];
-
 const COMPANION_TABS: Array<{ id: CompanionTab; label: string }> = [
   { id: 'controls', label: 'Controls' },
   { id: 'charts', label: 'Charts' },
@@ -184,7 +181,12 @@ const COMPANION_TABS: Array<{ id: CompanionTab; label: string }> = [
 function sanitizeSimState(raw?: Partial<SimulationState>): SimulationState {
   const validModes: ViewMode[] = ['polyhouse', 'soil', 'moisture'];
   const validSoils: SoilTypeId[] = ['sandy-loam', 'silty-loam', 'clay-loam'];
-  const validModels: FarmModelId[] = ['polyhouse-drip', 'hydroponic-nft', 'open-furrow'];
+  const validModels: FarmModelId[] = [
+    'polyhouse-drip',
+    'strawberry-cocopeat',
+    'hydroponic-nft',
+    'open-furrow',
+  ];
   const validSpeeds: Array<1 | 5 | 20> = [1, 5, 20];
   const validDripModes: DripMode[] = ['on', 'auto', 'off'];
   const validFertModes: FertigationMode[] = ['auto', 'feed', 'flush'];
@@ -368,8 +370,8 @@ export default function App() {
     soilSliceZ: 0,
     faultMode: 'none',
     soilOverlayMode: 'moisture',
-    showPhotosynthesisSystem: true,
-    showAirflowStreamlines: true,
+    showPhotosynthesisSystem: false,
+    showAirflowStreamlines: false,
     showStickyTraps: true,
   });
   const [biocontrol, setBiocontrol] = useState<BiocontrolState>(() => ({ ...DEFAULT_BIOCONTROL }));
@@ -488,6 +490,56 @@ export default function App() {
     }, 150);
 
     return () => window.clearInterval(timer);
+  }, []);
+
+  // True 1-second (1Hz) live telemetry ring buffer feeding Live Board Control Popup waveforms & clock
+  const [telemetryHistory, setTelemetryHistory] = useState<LiveTelemetrySample[]>(() => {
+    const now = new Date();
+    const clk = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+    const storedKg = warehouseState.batches.reduce((sum, b) => sum + b.weightKg, 0);
+    return [
+      {
+        ts: clk,
+        tempC: physics.climate.tempC,
+        rhPct: physics.climate.rhPct,
+        vpdKpa: physics.climate.vpdKpa,
+        solarKw: physics.solarKw,
+        loadKw: physics.powerDrawKw,
+        coldTempC: warehouseState.chamberTempC,
+        coldLoadKw: warehouseState.coolingLoadKw,
+        storedKg,
+        ecDsM: physics.ecDsM,
+      },
+    ];
+  });
+
+  useEffect(() => {
+    const sampler = window.setInterval(() => {
+      const p = physicsRef.current;
+      const w = warehouseStateRef.current;
+      const now = new Date();
+      const sec = now.getSeconds();
+      const wallClock = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+      const storedKg = w.batches.reduce((sum, b) => sum + b.weightKg, 0);
+      const sample: LiveTelemetrySample = {
+        ts: wallClock,
+        tempC: p.climate.tempC + Math.sin(sec * 0.5) * 0.08,
+        rhPct: p.climate.rhPct + Math.cos(sec * 0.6) * 0.15,
+        vpdKpa: p.climate.vpdKpa,
+        solarKw: Math.max(0, p.solarKw + Math.sin(sec * 0.7) * 0.04),
+        loadKw: Math.max(0, p.powerDrawKw + Math.cos(sec * 0.9) * 0.03),
+        coldTempC: w.chamberTempC + Math.sin(sec * 0.45) * 0.06,
+        coldLoadKw: Math.max(0, w.coolingLoadKw + Math.cos(sec * 0.6) * 0.04),
+        storedKg,
+        ecDsM: p.ecDsM,
+      };
+      setTelemetryHistory((prev) => {
+        const next = prev.length >= 24 ? prev.slice(prev.length - 23) : prev.slice();
+        next.push(sample);
+        return next;
+      });
+    }, 1000);
+    return () => window.clearInterval(sampler);
   }, []);
 
   useEffect(() => {
@@ -827,6 +879,7 @@ export default function App() {
       return;
     }
     const preset = FARM_MODEL_PRESETS.find((p) => p.id === modelId) ?? FARM_MODEL_PRESETS[0];
+    const isStrawberry = preset.id === 'strawberry-cocopeat';
     const nextState: SimulationState = {
       ...simStateRef.current,
       modelId: preset.id,
@@ -834,9 +887,11 @@ export default function App() {
       depth: preset.defaultDepth,
       soilType: preset.defaultSoilType,
       mode: preset.defaultMode,
-      dripMode: 'on',
-      pulseIrrigation: false,
+      dripMode: isStrawberry ? 'auto' : 'on',
+      pulseIrrigation: Boolean(preset.defaultPulse),
       fertigationMode: 'auto',
+      targetEc: isStrawberry ? 1.4 : preset.id === 'hydroponic-nft' ? 1.4 : 1.8,
+      climateProfileId: preset.defaultClimateProfile ?? 'balanced',
       autoClimate: true,
       ventOverride: false,
       shadeOverride: false,
@@ -853,26 +908,34 @@ export default function App() {
     setSelectedPlant(null);
     setSelectionResetKey((k) => k + 1);
     setPhysics(
-      createInitialPhysics(preset.defaultSoilType, preset.id, 'on', undefined, nextState),
+      createInitialPhysics(
+        preset.defaultSoilType,
+        preset.id,
+        nextState.dripMode,
+        undefined,
+        nextState,
+      ),
     );
+    setWarehouseState((prev) => syncWarehouseForCrop(prev, preset.id));
     setActiveNav('labs');
   };
 
   const handleResetLab = () => {
+    const isStrawberry = activePreset.id === 'strawberry-cocopeat';
     const nextState: SimulationState = {
       ...simStateRef.current,
       flow: activePreset.defaultFlow,
       depth: activePreset.defaultDepth,
       soilType: activePreset.defaultSoilType,
       mode: activePreset.defaultMode,
-      dripMode: 'on',
-      pulseIrrigation: false,
+      dripMode: isStrawberry ? 'auto' : 'on',
+      pulseIrrigation: Boolean(activePreset.defaultPulse),
       autoMadPct: 50,
       fertigationMode: 'auto',
-      targetEc: 1.8,
+      targetEc: isStrawberry ? 1.4 : activePreset.id === 'hydroponic-nft' ? 1.4 : 1.8,
       climateMode: 'diurnal',
       weatherId: 'clear',
-      climateProfileId: 'balanced',
+      climateProfileId: activePreset.defaultClimateProfile ?? 'balanced',
       solarHourOffset: 9.5,
       autoClimate: true,
       ventOverride: false,
@@ -898,11 +961,12 @@ export default function App() {
       createInitialPhysics(
         activePreset.defaultSoilType,
         activePreset.id,
-        'on',
+        nextState.dripMode,
         undefined,
         nextState,
       ),
     );
+    setWarehouseState((prev) => syncWarehouseForCrop(prev, activePreset.id));
   };
 
   const handleApplyScenario = useCallback(
@@ -948,7 +1012,10 @@ export default function App() {
         const nextSoil: SoilTypeId = 'sandy-loam';
         const nextState: SimulationState = {
           ...cur,
-          soilType: cur.modelId === 'hydroponic-nft' ? cur.soilType : nextSoil,
+          soilType:
+            cur.modelId === 'hydroponic-nft' || cur.modelId === 'strawberry-cocopeat'
+              ? cur.soilType
+              : nextSoil,
           dripMode: 'on',
           pulseIrrigation: false,
           flow: 4.6,
@@ -1042,11 +1109,13 @@ export default function App() {
       const soilLabel =
         curSim.modelId === 'hydroponic-nft'
           ? 'Soilless NFT'
-          : curSim.soilType === 'sandy-loam'
-            ? 'Sandy'
-            : curSim.soilType === 'clay-loam'
-              ? 'Clay'
-              : 'Silty';
+          : curSim.modelId === 'strawberry-cocopeat'
+            ? 'Coco-Peat Slab'
+            : curSim.soilType === 'sandy-loam'
+              ? 'Sandy'
+              : curSim.soilType === 'clay-loam'
+                ? 'Clay'
+                : 'Silty';
       return {
         label: `${soilLabel} · ${curSim.dripMode.toUpperCase()}${curSim.pulseIrrigation ? ' Pulse' : ''}`,
         soilName: soilLabel,
@@ -1233,8 +1302,13 @@ export default function App() {
             cropName,
             advNow.brixDeg,
             advNow.berRiskPct,
+            curSim.modelId,
           );
-          if (harvested.targetTempC < 10 || harvested.targetTempC > 16) {
+          const cropCold = CROP_COLD_CHAIN_PROFILES[curSim.modelId];
+          const outOfBand =
+            (cropCold.chillThresholdC > 0 && harvested.targetTempC < cropCold.chillThresholdC) ||
+            harvested.targetTempC > cropCold.warmRiskTempC;
+          if (outOfBand) {
             return applyAutoSetup(harvested);
           }
           return harvested;
@@ -1480,11 +1554,11 @@ export default function App() {
       ...cur,
       dripMode: isHydro ? 'on' : 'auto',
       pulseIrrigation: !isHydro,
-      autoMadPct: 45,
+      autoMadPct: cur.modelId === 'strawberry-cocopeat' ? 40 : 45,
       flow: activePresetRef.current.defaultFlow,
       fertigationMode: 'auto',
       autoClimate: true,
-      climateProfileId: 'balanced',
+      climateProfileId: activePresetRef.current.defaultClimateProfile ?? 'balanced',
       ventOverride: false,
       shadeOverride: false,
       fanOverride: false,
@@ -1623,6 +1697,7 @@ export default function App() {
         <WarehousePanel
           physics={physics}
           warehouse={warehouseState}
+          modelId={simState.modelId}
           cropName={activePreset.cropType.split('(')[0].trim()}
           brixDeg={liveAdvMetrics.brixDeg}
           berRiskPct={liveAdvMetrics.berRiskPct}
@@ -1634,6 +1709,7 @@ export default function App() {
                 activePreset.cropType.split('(')[0].trim(),
                 liveAdvMetrics.brixDeg,
                 liveAdvMetrics.berRiskPct,
+                simState.modelId,
               ),
             )
           }
@@ -1805,22 +1881,34 @@ export default function App() {
 
               <div
                 role="group"
-                aria-label="Switch farm setup"
-                className="ui-segment inline-flex flex-wrap items-center gap-1"
+                aria-label="Choose crop and cultivation system"
+                className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 w-full xl:w-auto"
               >
-                {QUICK_FARM_TABS.map((tab) => {
-                  const active = simState.modelId === tab.id;
+                {FARM_MODEL_PRESETS.map((preset) => {
+                  const active = simState.modelId === preset.id;
                   return (
                     <button
-                      key={tab.id}
+                      key={preset.id}
                       type="button"
                       aria-pressed={active}
-                      onClick={() => handleSelectModel(tab.id)}
-                      className={`ui-btn px-3 py-1 text-label-md ${
-                        active ? 'ui-btn-primary' : 'ui-btn-ghost'
+                      onClick={() => handleSelectModel(preset.id)}
+                      title={`${preset.title} — ${preset.growingMediumLabel} · ${preset.climateSweetSpot} · ${preset.coldChainSummary}`}
+                      className={`text-left px-2.5 py-1.5 rounded-md border transition-colors duration-150 cursor-pointer flex flex-col gap-0.5 min-w-0 ${
+                        active
+                          ? 'bg-light-surface-variant border-light-primary text-light-on-surface'
+                          : 'bg-light-surface-container-low border-light-outline-variant text-light-on-surface-variant hover:border-light-primary/60 hover:text-light-on-surface'
                       }`}
                     >
-                      {tab.shortLabel}
+                      <span
+                        className={`font-label text-[12px] leading-tight truncate ${
+                          active ? 'text-light-primary' : 'text-light-on-surface'
+                        }`}
+                      >
+                        {preset.shortName}
+                      </span>
+                      <span className="font-mono text-[10px] leading-tight text-light-on-surface-variant truncate tabular-nums">
+                        {preset.growingMediumLabel} · {preset.cycleDays}d
+                      </span>
                     </button>
                   );
                 })}
@@ -1895,6 +1983,32 @@ export default function App() {
               cameraBookmarks={cameraBookmarks}
               onSaveBookmark={handleSaveBookmark}
               onDeleteBookmark={handleDeleteBookmark}
+              telemetryHistory={telemetryHistory}
+              onDripModeChange={handleDripModeChange}
+              onTogglePulseIrrigation={handleTogglePulseIrrigation}
+              onRefillCistern={handleRefillCistern}
+              onToggleShowSensors={() =>
+                setSimState((prev) => ({ ...prev, showSensors: !prev.showSensors }))
+              }
+              onHarvestLot={() =>
+                setWarehouseState((prev) =>
+                  harvestTomatoBatch(
+                    prev,
+                    physics,
+                    activePreset.cropType.split('(')[0].trim(),
+                    liveAdvMetrics.brixDeg,
+                    liveAdvMetrics.berRiskPct,
+                    simState.modelId,
+                  ),
+                )
+              }
+              onDispatchOldestLot={() =>
+                setWarehouseState((prev) => {
+                  const oldest = prev.batches[0];
+                  if (!oldest) return prev;
+                  return dispatchBatch(prev, oldest.id, Math.round(physics.daysAfterTransplant));
+                })
+              }
             />
 
             {isExpandedView || projectorMode ? (
@@ -1925,11 +2039,11 @@ export default function App() {
           <PhotosynthesisTopicView
             simState={simState}
             physics={physics}
-            showPhotosynthesis3D={scientificOverlays.showPhotosynthesisSystem !== false}
+            showPhotosynthesis3D={Boolean(scientificOverlays.showPhotosynthesisSystem)}
             onTogglePhotosynthesis3D={() =>
               setScientificOverlays((prev) => ({
                 ...prev,
-                showPhotosynthesisSystem: prev.showPhotosynthesisSystem === false,
+                showPhotosynthesisSystem: !prev.showPhotosynthesisSystem,
               }))
             }
             onScrubSolarHour={handleScrubSolarHour}

@@ -485,23 +485,8 @@ export function buildAtmosphereAndAirflowSystem(params: {
       c.mesh.scale.set(puffSc, puffSc * 0.72, 1);
     }
 
-    // 2. Crepuscular Sun God-Rays
-    const showRays = p.isDay && p.solarWm2 > 180 && p.rainMmHr < 1.5;
-    godRayGroup.visible = showRays;
-    if (showRays) {
-      const sunStrength = THREE.MathUtils.clamp((p.solarWm2 - 180) / 720, 0, 1);
-      rayMat.opacity = (0.045 + sunStrength * 0.12) * (1 - cloudFrac * 0.45);
-      _vA.copy(p.sunDir);
-      if (_vA.lengthSq() < 1e-4) _vA.set(0.3, 0.9, 0.3);
-      _vA.y = Math.max(0.18, _vA.y);
-      _vA.normalize();
-      for (let i = 0; i < rayMeshes.length; i++) {
-        const rm = rayMeshes[i];
-        rm.quaternion.setFromUnitVectors(_up, _vA);
-        const pulse = 0.92 + Math.sin(elapsed * 0.65 + i * 1.3) * 0.08;
-        rm.scale.set(pulse, 1, pulse);
-      }
-    }
+    // 2. Duplicate flat sky god-ray cards disabled (superseded by single soft Fresnel sun-shaft shader)
+    godRayGroup.visible = false;
 
     // 3. Rainstorm Lightning Flash
     if (p.rainMmHr > 2.2 && p.isPlaying) {
@@ -586,28 +571,8 @@ export function buildAtmosphereAndAirflowSystem(params: {
       if (airflowArrows.instanceColor) airflowArrows.instanceColor.needsUpdate = true;
     }
 
-    // Volumetric Fogger Mist & CO2 Enrichment Shimmer
-    const showMist = p.showPolyhouse && (p.foggerActive || p.co2DosingActive);
-    mistGroup.visible = showMist;
-    if (showMist) {
-      if (p.foggerActive) {
-        mistMat.color.setHex(0xe0f2fe);
-        mistMat.opacity = 0.26;
-      } else {
-        mistMat.color.setHex(0xd8b4fe);
-        mistMat.opacity = 0.13;
-      }
-      for (let i = 0; i < mistPuffs.length; i++) {
-        const mp = mistPuffs[i];
-        mp.mesh.position.set(
-          mp.bx + Math.sin(elapsed * 0.55 + mp.phase) * 0.28,
-          mp.by + Math.cos(elapsed * 0.42 + mp.phase) * 0.12,
-          mp.bz + Math.sin(elapsed * 0.38 + mp.phase * 1.3) * 0.24,
-        );
-        const sc = 0.85 + Math.sin(elapsed * 0.7 + mp.phase) * 0.18;
-        mp.mesh.scale.setScalar(sc);
-      }
-    }
+    // Duplicate flat rectangular mist sheets disabled (superseded by silky volumetric vapour shader)
+    mistGroup.visible = false;
 
     // 5. 3D Yellow IPM Sticky Traps & Biocontrol Mites
     trapsGroup.visible = p.showPolyhouse && p.showStickyTraps;

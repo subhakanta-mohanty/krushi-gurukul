@@ -1,17 +1,19 @@
 import { useMemo, useState } from 'react';
 import {
   computeShelfLifeProjection,
+  CROP_COLD_CHAIN_PROFILES,
   estimateGradeSplit,
   getHarvestReadinessPct,
   getRipenessFromGrowth,
   pricePerKg,
   WarehouseState,
 } from '../simulation/postHarvestPhysics';
-import { PhysicsSnapshot } from '../types/classroom';
+import { FarmModelId, PhysicsSnapshot } from '../types/classroom';
 
 interface WarehousePanelProps {
   physics: PhysicsSnapshot;
   warehouse: WarehouseState;
+  modelId: FarmModelId;
   cropName: string;
   brixDeg?: number;
   berRiskPct?: number;
@@ -32,6 +34,7 @@ const MAX_RACK_SLOTS = 8;
 export function WarehousePanel({
   physics,
   warehouse,
+  modelId,
   cropName,
   brixDeg = 5.2,
   berRiskPct = 6,
@@ -48,10 +51,17 @@ export function WarehousePanel({
 }: WarehousePanelProps) {
   const [ledgerOpen, setLedgerOpen] = useState(false);
 
+  const profile = CROP_COLD_CHAIN_PROFILES[modelId];
   const readinessPct = getHarvestReadinessPct(physics);
-  const liveRipeness = getRipenessFromGrowth(physics.growthProgress);
-  const isChillRisk = warehouse.targetTempC < 10 || warehouse.chamberTempC < 10;
-  const isWarmRisk = warehouse.targetTempC > 16 || warehouse.chamberTempC > 16;
+  const liveRipeness = getRipenessFromGrowth(physics.growthProgress, modelId);
+  const hasChillRiskProfile = profile.chillThresholdC > 0;
+  const isChillRisk =
+    hasChillRiskProfile &&
+    (warehouse.targetTempC < profile.chillThresholdC ||
+      warehouse.chamberTempC < profile.chillThresholdC);
+  const isWarmRisk =
+    warehouse.targetTempC > profile.warmRiskTempC ||
+    warehouse.chamberTempC > profile.warmRiskTempC;
   const completedTasks = warehouse.maintenance.filter((t) => t.completed).length;
 
   const tempTone = isChillRisk
@@ -73,8 +83,8 @@ export function WarehousePanel({
       : 96;
 
   const gradeSplit = useMemo(
-    () => estimateGradeSplit(brixDeg, berRiskPct),
-    [brixDeg, berRiskPct],
+    () => estimateGradeSplit(brixDeg, berRiskPct, modelId),
+    [brixDeg, berRiskPct, modelId],
   );
 
   const shelfCurve = useMemo(
@@ -83,13 +93,17 @@ export function WarehousePanel({
         warehouse.chamberTempC,
         warehouse.ethylenePpm,
         Math.round(avgQuality),
+        modelId,
       ),
-    [warehouse.chamberTempC, warehouse.ethylenePpm, avgQuality],
+    [warehouse.chamberTempC, warehouse.ethylenePpm, avgQuality, modelId],
   );
 
   const chillRiskPct =
-    warehouse.chamberTempC < 10
-      ? Math.min(100, Math.round(((10 - warehouse.chamberTempC) / 4) * 100))
+    hasChillRiskProfile && warehouse.chamberTempC < profile.chillThresholdC
+      ? Math.min(
+          100,
+          Math.round(((profile.chillThresholdC - warehouse.chamberTempC) / 4) * 100),
+        )
       : 0;
 
   const energyCost = warehouse.totalEnergyCostUsd ?? 0;
@@ -121,13 +135,11 @@ export function WarehousePanel({
         shelfCurve[shelfCurve.length - 1].idealQuality
       : 0;
 
-  // Optimal band positions for sliders
-  // Temp slider: 6..22 -> ideal 12..13.5
-  const tempOptLeft = ((12 - 6) / (22 - 6)) * 100;
-  const tempOptWidth = ((13.5 - 12) / (22 - 6)) * 100;
-  // RH slider: 65..96 -> ideal 88..92
-  const rhOptLeft = ((88 - 65) / (96 - 65)) * 100;
-  const rhOptWidth = ((92 - 88) / (96 - 65)) * 100;
+  // Dynamic optimal band positions for sliders: Temp 0..22°C, RH 65..96%
+  const tempOptLeft = ((profile.idealTempMinC - 0) / 22) * 100;
+  const tempOptWidth = ((profile.idealTempMaxC - profile.idealTempMinC) / 22) * 100;
+  const rhOptLeft = ((profile.idealRhMinPct - 65) / (96 - 65)) * 100;
+  const rhOptWidth = ((profile.idealRhMaxPct - profile.idealRhMinPct) / (96 - 65)) * 100;
 
   return (
     <div className="flex flex-col gap-3.5">
@@ -138,7 +150,7 @@ export function WarehousePanel({
             FPO Cold-Storage Factory
           </h2>
           <p className="font-mono text-[11px] text-light-on-surface-variant tabular-nums">
-            {warehouse.batches.length}/{MAX_RACK_SLOTS} racks · {storedKg} kg stocked
+            {profile.packagingLabel} · {warehouse.batches.length}/{MAX_RACK_SLOTS} · {storedKg} kg
           </p>
         </div>
         <div className="flex items-center gap-1 shrink-0">
@@ -223,7 +235,7 @@ export function WarehousePanel({
         <div className="flex flex-col gap-1 p-2 rounded-sm bg-light-surface-container-low border border-light-outline-variant">
           <div className="flex items-center justify-between font-mono text-[10px] tabular-nums">
             <span className="text-light-on-surface-variant">
-              Projected Grade · {brixDeg.toFixed(1)}°Bx · BER {berRiskPct}%
+              Projected Grade · {brixDeg.toFixed(1)}°Bx · {profile.defectLabel} {berRiskPct}%
             </span>
           </div>
           <div className="w-full h-1.5 rounded-full overflow-hidden flex bg-light-surface-container">
@@ -242,13 +254,13 @@ export function WarehousePanel({
           </div>
           <div className="flex items-center justify-between font-mono text-[10px] tabular-nums">
             <span className="text-light-primary">
-              A {gradeSplit.gradeAPct}% · ${pricePerKg('Grade A Export').toFixed(2)}/kg
+              A {gradeSplit.gradeAPct}% · ${pricePerKg('Grade A Export', modelId).toFixed(2)}/kg
             </span>
             <span className="text-amber-300">
-              B {gradeSplit.gradeBPct}% · ${pricePerKg('Grade B Local').toFixed(2)}/kg
+              B {gradeSplit.gradeBPct}% · ${pricePerKg('Grade B Local', modelId).toFixed(2)}/kg
             </span>
             <span className="text-accent">
-              Proc {gradeSplit.processingPct}% · ${pricePerKg('Processing').toFixed(2)}/kg
+              Proc {gradeSplit.processingPct}% · ${pricePerKg('Processing', modelId).toFixed(2)}/kg
             </span>
           </div>
         </div>
@@ -342,17 +354,19 @@ export function WarehousePanel({
           </svg>
           <div className="flex items-center justify-between font-mono text-[10px] text-light-on-surface-variant px-1 pt-0.5 tabular-nums">
             <span>
-              Solid: Current ({warehouse.chamberTempC.toFixed(1)}°C) · Dashed: UC Davis 12.5°C
+              Solid: {warehouse.chamberTempC.toFixed(1)}°C · Dashed: {profile.benchmarkLabel}
             </span>
             <span>35% = Spoil</span>
           </div>
         </div>
 
-        {/* Chilling Injury Risk Meter when < 10°C */}
+        {/* Chilling Injury Risk Meter for chill-sensitive crops */}
         {chillRiskPct > 0 && (
           <div className="flex flex-col gap-1 p-2 rounded-sm bg-light-surface-container-low border border-sky-400/40">
             <div className="flex items-center justify-between font-mono text-[10px] tabular-nums">
-              <span className="text-sky-300">Chilling Injury Risk (&lt;10°C)</span>
+              <span className="text-sky-300">
+                Chilling Injury Risk (&lt;{profile.chillThresholdC.toFixed(0)}°C)
+              </span>
               <span className="text-sky-300">{chillRiskPct}% severity</span>
             </div>
             <div className="w-full h-1.5 rounded-full bg-light-surface-container overflow-hidden">
@@ -409,7 +423,9 @@ export function WarehousePanel({
       <section className="flex flex-col gap-2 pt-2 border-t border-light-outline-variant">
         <label className="flex flex-col gap-1">
           <div className="flex justify-between font-mono text-mono-sm tabular-nums">
-            <span className="text-light-on-surface-variant">Target Temp (ideal 12–13.5°C)</span>
+            <span className="text-light-on-surface-variant">
+              Target Temp (ideal {profile.idealTempMinC}–{profile.idealTempMaxC}°C)
+            </span>
             <span className={tempTone}>{warehouse.targetTempC.toFixed(1)}°C</span>
           </div>
           <div className="relative flex items-center py-0.5">
@@ -420,7 +436,7 @@ export function WarehousePanel({
             />
             <input
               type="range"
-              min={6}
+              min={0}
               max={22}
               step={0.5}
               value={warehouse.targetTempC}
@@ -432,7 +448,9 @@ export function WarehousePanel({
 
         <label className="flex flex-col gap-1">
           <div className="flex justify-between font-mono text-mono-sm tabular-nums">
-            <span className="text-light-on-surface-variant">Target RH (ideal 88–92%)</span>
+            <span className="text-light-on-surface-variant">
+              Target RH (ideal {profile.idealRhMinPct}–{profile.idealRhMaxPct}%)
+            </span>
             <span className="text-sky-300">{warehouse.targetRhPct}%</span>
           </div>
           <div className="relative flex items-center py-0.5">
@@ -488,7 +506,9 @@ export function WarehousePanel({
             warehouse.autoSetupMode ? 'ui-btn-subtle' : 'ui-btn-surface hover:text-light-primary'
           }`}
         >
-          {warehouse.autoSetupMode ? 'Auto Setup Active (UC Davis Tomato)' : 'Auto Setup Optimal Environment'}
+          {warehouse.autoSetupMode
+            ? `Auto Setup Active (${profile.cropLabel})`
+            : `Auto Setup (${profile.idealTempC.toFixed(1)}°C / ${profile.idealRhPct}% RH)`}
         </button>
         {warehouse.autoSetupMode && warehouse.lastAutoReason && (
           <p className="font-body text-[11px] leading-snug text-light-primary bg-[#141c17] border border-light-primary/30 rounded-md px-2.5 py-1.5">
@@ -509,12 +529,13 @@ export function WarehousePanel({
         ) : (
           <div className="flex flex-col gap-1.5 max-h-52 overflow-y-auto agri-scroll pr-0.5">
             {warehouse.batches.map((b) => {
+              const bModel = b.modelId ?? modelId;
               const sellableKg = b.weightKg * (1 - b.weightLossPct / 100);
-              const sellNowUsd = Math.round(sellableKg * pricePerKg(b.grade));
+              const sellNowUsd = Math.round(sellableKg * pricePerKg(b.grade, bModel));
               const holdAdvice =
                 b.grade === 'Spoiled'
                   ? 'Discard'
-                  : b.shelfLifeDays < 4 || b.qualityPct < 70
+                  : b.shelfLifeDays < 2.5 || b.qualityPct < 70
                     ? 'Sell Now'
                     : `Hold ${b.shelfLifeDays}d`;
               const isWarmCrate = b.coreTempC > warehouse.chamberTempC + 2.0;

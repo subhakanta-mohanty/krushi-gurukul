@@ -1,4 +1,14 @@
 import * as THREE from 'three';
+import {
+  FARM_ROAD_CONTROL_POINTS,
+  WH_BAY1_LOCAL_X,
+  WH_BAY2_LOCAL_X,
+  WH_COLD_DOOR_LOCAL_X,
+  WH_D,
+  WH_FLOOR_Y,
+  WH_STAFF_DOOR_LOCAL_X,
+  WH_W,
+} from './farmRoadPath';
 import { WAREHOUSE_POS } from './packhouseWarehouse3D';
 import { HERO_SPECIMEN_POS } from './externalPhotosynthesis3D';
 
@@ -113,9 +123,6 @@ export function buildFarmYardMicroDetails(params: {
   // =========================================================================
   const whMicro = new THREE.Group();
   whMicro.position.copy(WAREHOUSE_POS);
-  const WH_W = 11.2;
-  const WH_D = 7.2;
-  const WH_FLOOR_Y = 0.28;
   const WH_FRONT_Z = WH_D / 2;
 
   const hazardTex = createHazardStripeTexture(anisotropy, disposables);
@@ -153,10 +160,19 @@ export function buildFarmYardMicroDetails(params: {
     clearcoat: 0.9,
   });
 
-  // 6A. Hazard-striped crash bollards flanking Loading Bay #2 & Cold Room door
+  // 6A. Hazard-striped crash bollards flanking Cold Room door & Dual Loading Bays #1 and #2
   const bollardGeo = new THREE.CylinderGeometry(0.085, 0.092, 0.92, 12);
   const bollardCapGeo = new THREE.SphereGeometry(0.086, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.5);
-  const bollardXs = [-4.85, -3.78, -1.02, 1.72, 4.78];
+  const leftCornerBollardX = -WH_W / 2 + 1.1;
+  const bollardXs = [
+    leftCornerBollardX,
+    WH_COLD_DOOR_LOCAL_X - 1.7,
+    WH_COLD_DOOR_LOCAL_X + 1.7,
+    WH_BAY1_LOCAL_X - 1.65,
+    WH_BAY1_LOCAL_X + 1.65,
+    WH_BAY2_LOCAL_X - 1.65,
+    WH_BAY2_LOCAL_X + 1.65,
+  ];
   bollardXs.forEach((bx) => {
     const b = new THREE.Mesh(bollardGeo, bollardMat);
     b.position.set(bx, WH_FLOOR_Y + 0.46, WH_FRONT_Z + 0.56);
@@ -167,10 +183,11 @@ export function buildFarmYardMicroDetails(params: {
   });
 
   // Sagging safety chain flanking the left corner bollard to the cold-room jamb (keeps doorway clear!)
+  const chainEndX = WH_COLD_DOOR_LOCAL_X - 1.7;
   const chainCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-4.85, WH_FLOOR_Y + 0.78, WH_FRONT_Z + 0.56),
-    new THREE.Vector3(-4.32, WH_FLOOR_Y + 0.58, WH_FRONT_Z + 0.58),
-    new THREE.Vector3(-3.78, WH_FLOOR_Y + 0.78, WH_FRONT_Z + 0.56),
+    new THREE.Vector3(leftCornerBollardX, WH_FLOOR_Y + 0.78, WH_FRONT_Z + 0.56),
+    new THREE.Vector3((leftCornerBollardX + chainEndX) * 0.5, WH_FLOOR_Y + 0.52, WH_FRONT_Z + 0.58),
+    new THREE.Vector3(chainEndX, WH_FLOOR_Y + 0.78, WH_FRONT_Z + 0.56),
   ]);
   const chainGeo = new THREE.TubeGeometry(chainCurve, 12, 0.015, 6, false);
   whMicro.add(new THREE.Mesh(chainGeo, chainMat));
@@ -184,8 +201,8 @@ export function buildFarmYardMicroDetails(params: {
   chockShape.closePath();
   const chockGeo = new THREE.ExtrudeGeometry(chockShape, { depth: 0.24, bevelEnabled: false });
   chockGeo.center();
-  const truckCenterX = 3.25;
-  const truckRearWheelZ = WH_FRONT_Z + 2.65 - 1.6; // 4.65 local (docked flush against Bay #2)
+  const truckCenterX = WH_BAY2_LOCAL_X;
+  const truckRearWheelZ = WH_FRONT_Z + 2.65 - 1.6;
   for (const side of [-1.02, 1.02]) {
     const chFront = new THREE.Mesh(chockGeo, rubberChockMat);
     chFront.position.set(truckCenterX + side, 0.1, truckRearWheelZ + 0.5);
@@ -196,18 +213,18 @@ export function buildFarmYardMicroDetails(params: {
     whMicro.add(chFront, chRear);
   }
 
-  // 6C. Insulated Copper Refrigerant Lines with Frost Ice Crystals from Condenser #2 into Cold Room Wall
+  // 6C. Insulated Copper Refrigerant Lines with Frost Ice Crystals from Condenser #3 into Cold Room Wall
   const suctionCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-WH_W / 2 - 0.55, WH_FLOOR_Y + 1.38, 1.2),
-    new THREE.Vector3(-WH_W / 2 - 0.28, WH_FLOOR_Y + 1.95, 1.2),
-    new THREE.Vector3(-WH_W / 2 - 0.08, WH_FLOOR_Y + 2.35, 1.12),
-    new THREE.Vector3(-WH_W / 2 + 0.04, WH_FLOOR_Y + 2.35, 1.12),
+    new THREE.Vector3(-WH_W / 2 - 0.55, WH_FLOOR_Y + 1.48, 3.3),
+    new THREE.Vector3(-WH_W / 2 - 0.28, WH_FLOOR_Y + 2.05, 3.3),
+    new THREE.Vector3(-WH_W / 2 - 0.08, WH_FLOOR_Y + 2.48, 3.22),
+    new THREE.Vector3(-WH_W / 2 + 0.04, WH_FLOOR_Y + 2.48, 3.22),
   ]);
   const liquidCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-WH_W / 2 - 0.55, WH_FLOOR_Y + 1.22, 1.34),
-    new THREE.Vector3(-WH_W / 2 - 0.28, WH_FLOOR_Y + 1.78, 1.34),
-    new THREE.Vector3(-WH_W / 2 - 0.08, WH_FLOOR_Y + 2.18, 1.26),
-    new THREE.Vector3(-WH_W / 2 + 0.04, WH_FLOOR_Y + 2.18, 1.26),
+    new THREE.Vector3(-WH_W / 2 - 0.55, WH_FLOOR_Y + 1.32, 3.44),
+    new THREE.Vector3(-WH_W / 2 - 0.28, WH_FLOOR_Y + 1.88, 3.44),
+    new THREE.Vector3(-WH_W / 2 - 0.08, WH_FLOOR_Y + 2.31, 3.36),
+    new THREE.Vector3(-WH_W / 2 + 0.04, WH_FLOOR_Y + 2.31, 3.36),
   ]);
   const suctionGeo = new THREE.TubeGeometry(suctionCurve, 14, 0.042, 8, false);
   const liquidGeo = new THREE.TubeGeometry(liquidCurve, 14, 0.026, 7, false);
@@ -234,7 +251,7 @@ export function buildFarmYardMicroDetails(params: {
   frostMesh.computeBoundingSphere();
   whMicro.add(frostMesh);
 
-  // 6D. Exterior Industrial LED Bulkhead Sconces above Doors & Loading Bay with Dusk Glow Cones
+  // 6D. Exterior Industrial LED Bulkhead Sconces above Doors & Dual Loading Bays with Dusk Glow Cones
   const sconceHousingGeo = new THREE.BoxGeometry(0.32, 0.14, 0.14);
   const sconceLensGeo = new THREE.BoxGeometry(0.26, 0.09, 0.04);
   const sconceConeGeo = new THREE.ConeGeometry(0.95, 2.25, 14, 1, true);
@@ -248,9 +265,10 @@ export function buildFarmYardMicroDetails(params: {
     side: THREE.DoubleSide,
   });
   const sconcePositions: Array<[number, number, number]> = [
-    [-2.4, WH_FLOOR_Y + 3.24, WH_FRONT_Z + 0.14],
-    [1.1, WH_FLOOR_Y + 2.46, WH_FRONT_Z + 0.12],
-    [3.25, WH_FLOOR_Y + 3.44, WH_FRONT_Z + 0.14],
+    [WH_COLD_DOOR_LOCAL_X, WH_FLOOR_Y + 3.46, WH_FRONT_Z + 0.14],
+    [WH_STAFF_DOOR_LOCAL_X, WH_FLOOR_Y + 2.55, WH_FRONT_Z + 0.12],
+    [WH_BAY1_LOCAL_X, WH_FLOOR_Y + 3.55, WH_FRONT_Z + 0.14],
+    [WH_BAY2_LOCAL_X, WH_FLOOR_Y + 3.55, WH_FRONT_Z + 0.14],
   ];
   const nightLightAnchors: THREE.Vector3[] = [];
   const sconceCones: THREE.Mesh[] = [];
@@ -313,20 +331,28 @@ export function buildFarmYardMicroDetails(params: {
     depthWrite: false,
   });
 
+  // Dynamically line both shoulders of the curved paved Farm-to-FPO haul road with 14 solar marker bollards
+  const roadBollardCurve = new THREE.CatmullRomCurve3(
+    FARM_ROAD_CONTROL_POINTS.map(([rx, rz]) => new THREE.Vector3(rx, GROUND_Y, rz)),
+    false,
+    'catmullrom',
+    0.45,
+  );
   const bollardCoords: Array<[number, number]> = [
-    [-1.95, 9.4],
-    [1.95, 9.4],
-    [-4.3, 15.1],
-    [-7.6, 11.9],
-    [-9.8, 19.0],
-    [-13.0, 15.8],
-    [-11.6, 25.0],
-    [-15.6, 23.0],
-    [-16.4, 31.5],
-    [-21.2, 31.5],
-    [-25.9, 26.8],
-    [-22.1, 27.6],
+    [-2.15, 9.4],
+    [2.15, 9.4],
   ];
+  const roadShoulderOffset = 2.25;
+  for (let i = 0; i < 6; i++) {
+    const u = 0.11 + (i / 5) * 0.74;
+    const pt = roadBollardCurve.getPoint(u);
+    const tan = roadBollardCurve.getTangent(u);
+    const len = Math.hypot(tan.x, tan.z) || 1;
+    const nx = -tan.z / len;
+    const nz = tan.x / len;
+    bollardCoords.push([pt.x + nx * roadShoulderOffset, pt.z + nz * roadShoulderOffset]);
+    bollardCoords.push([pt.x - nx * roadShoulderOffset, pt.z - nz * roadShoulderOffset]);
+  }
   const pathPools: THREE.Mesh[] = [];
   bollardCoords.forEach(([bx, bz]) => {
     const post = new THREE.Mesh(pathPostGeo, pathPostMat);

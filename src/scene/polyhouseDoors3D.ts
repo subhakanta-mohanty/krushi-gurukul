@@ -40,17 +40,17 @@ function createDoorSignTexture(
   canvas.height = 64;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = '#0f2926';
+    ctx.fillStyle = '#0d1b1a';
     ctx.fillRect(0, 0, 256, 64);
-    ctx.strokeStyle = '#34d399';
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#1f6f63';
+    ctx.lineWidth = 2.5;
     ctx.strokeRect(3, 3, 250, 58);
-    ctx.fillStyle = '#5eead4';
-    ctx.font = 'bold 18px sans-serif';
+    ctx.fillStyle = '#a7f3d0';
+    ctx.font = 'bold 17px sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(text, 128, 28);
-    ctx.fillStyle = '#e2e8f0';
-    ctx.font = 'bold 12px monospace';
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = 'bold 11px monospace';
     ctx.fillText(subtext, 128, 48);
   }
   const tex = new THREE.CanvasTexture(canvas);
@@ -127,8 +127,15 @@ export function buildPolyhouseDoors3D(params: {
   canopy.position.set(0, frontDoorH + 0.14, polyD + 0.2);
   canopy.rotation.x = 0.12;
   const signTex = createDoorSignTexture('BIOSECURITY ENTRY', 'AUTO AIRLOCK · FOOTBATH', anisotropy, disposables);
-  const signGeo = new THREE.PlaneGeometry(1.16, 0.24);
-  const signMat = new THREE.MeshBasicMaterial({ map: signTex });
+  const signGeo = new THREE.PlaneGeometry(1.12, 0.22);
+  const signMat = new THREE.MeshStandardMaterial({
+    map: signTex,
+    emissiveMap: signTex,
+    emissive: new THREE.Color(0x99f6e4),
+    emissiveIntensity: 0.28,
+    roughness: 0.52,
+    metalness: 0.14,
+  });
   const signMesh = new THREE.Mesh(signGeo, signMat);
   signMesh.position.set(0, frontDoorH + 0.24, polyD + 0.055);
   const sensorBoxGeo = new THREE.BoxGeometry(0.18, 0.055, 0.065);

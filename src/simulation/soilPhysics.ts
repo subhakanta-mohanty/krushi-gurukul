@@ -82,6 +82,35 @@ export const SOIL_PROFILES: Record<SoilTypeId, SoilHydraulicProfile> = {
   },
 };
 
+export const COCOPEAT_SLAB_PROFILE: SoilHydraulicProfile = {
+  id: 'sandy-loam',
+  name: 'Buffered Coco-Peat Slab',
+  pwpPct: 24,
+  fcPct: 58,
+  satPct: 82,
+  thetaR: 14,
+  thetaS: 82,
+  vgAlphaCmInv: 0.095,
+  vgN: 1.78,
+  kSatCmHr: 8.5,
+  lateralSpread: 0.88,
+  sandPct: 12,
+  siltPct: 0,
+  clayPct: 0,
+  bulkDensityGCm3: 0.14,
+  horizonRatios: [0.32, 0.42, 0.26],
+  description:
+    'High-porosity buffered coir slab (82% pore space) with fast free drainage; requires frequent low-EC pulses (1.0–1.5 dS/m) and 15–25% gutter leachate.',
+};
+
+export function getEffectiveSubstrateProfile(
+  soilType: SoilTypeId,
+  modelId: FarmModelId,
+): SoilHydraulicProfile {
+  if (modelId === 'strawberry-cocopeat') return COCOPEAT_SLAB_PROFILE;
+  return SOIL_PROFILES[soilType];
+}
+
 function computeEnergyAndCistern(
   solarWm2: number,
   climate: PhysicsSnapshot['climate'],
@@ -138,8 +167,9 @@ export function computeActiveFertigationEc(
 
 export function buildSoilRetentionCurvePoints(
   soilType: SoilTypeId,
+  modelId: FarmModelId = 'polyhouse-drip',
 ): Array<{ kpaAbs: number; vwcPct: number }> {
-  const profile = SOIL_PROFILES[soilType];
+  const profile = getEffectiveSubstrateProfile(soilType, modelId);
   const m = 1 - 1 / profile.vgN;
   const steps = 24;
   const minLog = Math.log10(0.8);
@@ -243,6 +273,15 @@ export function classifySoilHealth(
     if (loamVwc < 28) return 'DRY STRESS';
     return 'OPTIMAL';
   }
+  if (modelId === 'strawberry-cocopeat') {
+    if (loamVwc > profile.fcPct + 9.5 || drainageMmHr > 2.9) {
+      return 'OVER-SATURATED';
+    }
+    if (loamVwc < profile.pwpPct + 12) {
+      return 'DRY STRESS';
+    }
+    return 'OPTIMAL';
+  }
   const madThreshold = profile.pwpPct + (profile.fcPct - profile.pwpPct) * 0.48;
   if (loamVwc > profile.fcPct + 3.5 || drainageMmHr > 1.2) {
     return 'OVER-SATURATED';
@@ -273,6 +312,16 @@ export function resolveAutoValve(
   if (modelId === 'hydroponic-nft') {
     if (!wasCalling && loamVwc <= triggerVwc) return true;
     if (wasCalling && loamVwc >= 42.5) return false;
+    return wasCalling;
+  }
+
+  if (modelId === 'strawberry-cocopeat') {
+    if (!wasCalling && (matricKpa <= -12 || loamVwc <= triggerVwc)) {
+      return true;
+    }
+    if (wasCalling && (loamVwc >= profile.fcPct + 1.5 || drainageMmHr > 1.4)) {
+      return false;
+    }
     return wasCalling;
   }
 
@@ -319,9 +368,10 @@ export function createInitialPhysics(
   initialState?: SimulationState,
   liveWeather?: LiveWeatherSnapshot | null,
 ): PhysicsSnapshot {
-  const profile = SOIL_PROFILES[soilType];
+  const profile = getEffectiveSubstrateProfile(soilType, modelId);
   const isNft = modelId === 'hydroponic-nft';
-  const startDat = initialDat ?? (isNft ? 18 : 28);
+  const isStrawberry = modelId === 'strawberry-cocopeat';
+  const startDat = initialDat ?? (isNft ? 18 : isStrawberry ? 58 : 28);
   const growth = evaluateCropGrowth(modelId, startDat);
   const stageEc = parseStageTargetEc(growth.stage.targetEc);
 
@@ -408,10 +458,10 @@ export function createInitialPhysics(
     climate.rhPct,
     etMmHr,
   );
-  const tBaseC = isNft ? 4.5 : 10.0;
+  const tBaseC = isNft ? 4.5 : isStrawberry ? 5.0 : 10.0;
   const avgDailyGdd = Math.max(4, Math.min(20, climate.tempC - tBaseC));
   const initialGdd = Number((startDat * avgDailyGdd).toFixed(1));
-  const initDrain = isNft ? 0 : 0.06;
+  const initDrain = isNft ? 0 : isStrawberry ? 0.18 : 0.06;
 
   return {
     simHours: 0,
@@ -495,8 +545,8 @@ export function rebasePhysicsForSoil(
   modelId: FarmModelId,
   autoMadPct = 50,
 ): PhysicsSnapshot {
-  if (modelId === 'hydroponic-nft') return prev;
-  const profile = SOIL_PROFILES[nextSoil];
+  if (modelId === 'hydroponic-nft' || modelId === 'strawberry-cocopeat') return prev;
+  const profile = getEffectiveSubstrateProfile(nextSoil, modelId);
   const clampVwc = (v: number) =>
     Number(Math.max(profile.pwpPct * 0.78, Math.min(profile.satPct, v)).toFixed(1));
 
@@ -559,7 +609,7 @@ export function syncInstantFluxes(
   emittersPerSqM: number,
   liveWeather?: LiveWeatherSnapshot | null,
 ): PhysicsSnapshot {
-  const profile = SOIL_PROFILES[state.soilType];
+  const profile = getEffectiveSubstrateProfile(state.soilType, state.modelId);
   const isNft = state.modelId === 'hydroponic-nft';
   const baseWantWater = resolveAutoValve(
     state.dripMode,
@@ -684,10 +734,10 @@ export function setCropDay(
     prev.rainHarvestLiters ?? 0,
     prev.cisternRefillLiters ?? 0,
   );
-  const tBaseC = isNft ? 4.5 : 10.0;
+  const tBaseC = isNft ? 4.5 : state.modelId === 'strawberry-cocopeat' ? 5.0 : 10.0;
   const nominalDailyGdd = Math.max(4, Math.min(20, climate.tempC - tBaseC));
   const updatedGdd = Number((clampedDat * nominalDailyGdd).toFixed(1));
-  const profile = SOIL_PROFILES[state.soilType];
+  const profile = getEffectiveSubstrateProfile(state.soilType, state.modelId);
   const rootOxygenPct = computeRootOxygenPct(
     prev.loamVwc,
     profile,
@@ -755,18 +805,19 @@ export function stepSoilPhysics(
     return prev;
   }
 
-  const profile = SOIL_PROFILES[state.soilType];
+  const profile = getEffectiveSubstrateProfile(state.soilType, state.modelId);
   const calendar = CULTIVATION_PLANS[state.modelId];
   const simHoursDelta = (realDtSeconds * state.simSpeed) / 30;
   const subSteps = 4;
   const dtHr = simHoursDelta / subSteps;
 
   const isNft = state.modelId === 'hydroponic-nft';
+  const isStrawberry = state.modelId === 'strawberry-cocopeat';
   const prevClimate = prev.climate;
-  const tBaseC = isNft ? 4.5 : 10.0;
+  const tBaseC = isNft ? 4.5 : isStrawberry ? 5.0 : 10.0;
   const prevEffTemp = Math.max(tBaseC, Math.min(30, prevClimate.tempC));
   const dailyGddRate = prevEffTemp - tBaseC;
-  const nominalDailyGdd = isNft ? 15.5 : 14.5;
+  const nominalDailyGdd = isNft ? 15.5 : isStrawberry ? 15.0 : 14.5;
   const thermalDevPace = Math.max(
     0.55,
     Math.min(1.4, 0.5 + (dailyGddRate / nominalDailyGdd) * 0.4 + (prevClimate.dliMolSqM / 20) * 0.14),
@@ -994,9 +1045,12 @@ export function stepSoilPhysics(
   const openRainInfilMmHr = state.modelId === 'open-furrow' ? climate.rainMmHr * 0.35 : 0;
   const rawInfiltrationMmHr =
     (irrigationActive ? state.flow * emittersPerSqM * 0.55 : 0) + openRainInfilMmHr;
-  const surfaceEvapMultiplier = state.modelId === 'open-furrow' ? 0.3 : 1.0;
+  const surfaceEvapMultiplier =
+    state.modelId === 'open-furrow' ? 0.3 : isStrawberry ? 0.45 : 1.0;
   // Physical coupling of inspected soil slice depth (15-60 cm) to active rooting reservoir capacity
-  const depthScale = Math.max(0.45, Math.min(1.34, state.depth / 45));
+  const depthScale = isStrawberry
+    ? 0.48
+    : Math.max(0.45, Math.min(1.34, state.depth / 45));
 
   let top = prev.topsoilVwc;
   let loam = prev.loamVwc;
@@ -1009,9 +1063,9 @@ export function stepSoilPhysics(
   let leachedNitrateG = prev.leachedNitrateG;
   let lastDrainMmHr = prev.drainageMmHr;
 
-  const dTop = Math.max(70, 150 * depthScale);
-  const dLoam = Math.max(95, 200 * depthScale);
-  const dSub = Math.max(120, 250 * depthScale);
+  const dTop = isStrawberry ? 55 : Math.max(70, 150 * depthScale);
+  const dLoam = isStrawberry ? 75 : Math.max(95, 200 * depthScale);
+  const dSub = isStrawberry ? 60 : Math.max(120, 250 * depthScale);
   const dzTopLoamCm = (dTop + dLoam) / 20; // midpoint distance in cm
   const dzLoamSubCm = (dLoam + dSub) / 20;
   let lastQTopToLoam = 0;

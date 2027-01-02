@@ -601,7 +601,7 @@ export function createPillowRoofSlopeGeometry(
 export interface ProbeOledHandle {
   mesh: THREE.Mesh;
   texture: THREE.CanvasTexture;
-  material: THREE.MeshBasicMaterial;
+  material: THREE.MeshStandardMaterial;
   update: (
     id: string,
     depthCm: number,
@@ -609,28 +609,45 @@ export interface ProbeOledHandle {
     ecDsM: number,
     tempC: number,
     isSelected: boolean,
+    extra?: {
+      matricKpa?: number;
+      rootOxygenPct?: number;
+      status?: 'Optimal' | 'Watch' | 'Stress';
+      optMinPct?: number;
+      optMaxPct?: number;
+      sparkline?: number[];
+      batteryPct?: number;
+      isDay?: boolean;
+    },
   ) => void;
   lastKey: string;
 }
 
 /**
- * Builds a crisp field OLED readout mounted on commercial SDI-12 soil probe housing.
+ * Builds a high-DPI 512x256 backlit field OLED readout mounted on commercial SDI-12 soil probe housing.
+ * Shows live VWC%, mini rolling sparkline, Wilting/Field-Capacity optimal bar, Matric kPa, EC, Temp, Root O2,
+ * LoRa RSSI signal bars, and solar trickle-charge battery icon.
  */
 export function createProbeOledDisplay(
   geometry: THREE.PlaneGeometry,
   anisotropy: number,
 ): ProbeOledHandle {
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 128;
+  canvas.width = 512;
+  canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = anisotropy;
 
-  const material = new THREE.MeshBasicMaterial({
+  const material = new THREE.MeshStandardMaterial({
     map: texture,
+    emissiveMap: texture,
+    emissive: new THREE.Color(0xffffff),
+    emissiveIntensity: 0.72,
+    roughness: 0.16,
+    metalness: 0.08,
     side: THREE.DoubleSide,
   });
   const mesh = new THREE.Mesh(geometry, material);
@@ -640,30 +657,151 @@ export function createProbeOledDisplay(
     texture,
     material,
     lastKey: '',
-    update(id, depthCm, vwcPct, ecDsM, tempC, isSelected) {
-      const key = `${vwcPct.toFixed(1)}|${ecDsM.toFixed(1)}|${tempC.toFixed(0)}|${isSelected ? 1 : 0}`;
+    update(id, depthCm, vwcPct, ecDsM, tempC, isSelected, extra) {
+      const matric = extra?.matricKpa ?? 18;
+      const rootO2 = Math.round(extra?.rootOxygenPct ?? 82);
+      const status = extra?.status ?? 'Optimal';
+      const optMin = extra?.optMinPct ?? 32;
+      const optMax = extra?.optMaxPct ?? 72;
+      const batt = extra?.batteryPct ?? 94;
+      const isDay = extra?.isDay ?? true;
+
+      material.emissiveIntensity = isSelected ? (isDay ? 0.72 : 0.95) : isDay ? 0.42 : 0.68;
+
+      const wallSec = Math.floor(Date.now() / 1000);
+      const nowD = new Date();
+      const clockStr = `${String(nowD.getHours()).padStart(2, '0')}:${String(nowD.getMinutes()).padStart(2, '0')}:${String(nowD.getSeconds()).padStart(2, '0')}`;
+
+      const key = `${wallSec}|${vwcPct.toFixed(1)}|${ecDsM.toFixed(2)}|${tempC.toFixed(1)}|${matric}|${rootO2}|${status}|${isSelected ? 1 : 0}`;
       if (key === handle.lastKey) return;
       handle.lastKey = key;
 
-      ctx.fillStyle = isSelected ? '#0b2621' : '#0b1411';
-      ctx.fillRect(0, 0, 256, 128);
+      // Dark industrial OLED panel background
+      ctx.fillStyle = isSelected ? '#07221d' : '#061012';
+      ctx.fillRect(0, 0, 512, 256);
 
-      ctx.strokeStyle = isSelected ? '#5eead4' : '#2dd4bf';
-      ctx.lineWidth = isSelected ? 6 : 4;
-      ctx.strokeRect(3, 3, 250, 122);
+      // Subtle OLED scanline texture
+      ctx.fillStyle = 'rgba(255,255,255,0.025)';
+      for (let y = 0; y < 256; y += 4) {
+        ctx.fillRect(0, y, 512, 1);
+      }
 
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = 'bold 23px "Source Code Pro", monospace';
+      // Outer bezel border
+      const accentHex =
+        status === 'Stress' ? '#f87171' : status === 'Watch' ? '#fbbf24' : '#34d399';
+      ctx.strokeStyle = isSelected ? '#5eead4' : accentHex;
+      ctx.lineWidth = isSelected ? 8 : 5;
+      ctx.strokeRect(4, 4, 504, 248);
+
+      // Top header band
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(8, 8, 496, 44);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = 'bold 26px "Source Code Pro", monospace';
       ctx.textAlign = 'left';
-      ctx.fillText(`${id} · ${depthCm}cm`, 16, 33);
+      ctx.fillText(`${id} · ${depthCm}cm`, 20, 39);
 
+      // Status badge
+      ctx.fillStyle =
+        status === 'Stress'
+          ? 'rgba(248,113,113,0.22)'
+          : status === 'Watch'
+            ? 'rgba(251,191,36,0.22)'
+            : 'rgba(52,211,153,0.2)';
+      ctx.fillRect(240, 14, 108, 32);
+      ctx.strokeStyle = accentHex;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(240, 14, 108, 32);
+      ctx.fillStyle = accentHex;
+      ctx.font = 'bold 20px "Source Code Pro", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(status === 'Optimal' ? 'OPT' : status.toUpperCase(), 294, 37);
+
+      // LoRa RSSI 4-bar icon
+      for (let b = 0; b < 4; b++) {
+        const bh = 8 + b * 6;
+        ctx.fillStyle = b < 3 ? '#5eead4' : '#334155';
+        ctx.fillRect(368 + b * 10, 42 - bh, 6, bh);
+      }
+      // Solar trickle battery icon
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(422, 18, 52, 24);
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(474, 24, 5, 12);
+      ctx.fillStyle = batt > 35 ? '#34d399' : '#f87171';
+      ctx.fillRect(425, 21, Math.round((46 * batt) / 100), 18);
+
+      // Primary VWC% large readout (left)
+      const jitterVwc = Math.max(0, vwcPct + Math.sin(wallSec * 0.8 + depthCm) * 0.06);
+      ctx.textAlign = 'left';
       ctx.fillStyle = '#5eead4';
-      ctx.font = 'bold 42px "Source Code Pro", monospace';
-      ctx.fillText(`${vwcPct.toFixed(1)}%`, 16, 81);
+      ctx.font = 'bold 74px "Source Code Pro", monospace';
+      ctx.fillText(`${jitterVwc.toFixed(1)}%`, 20, 132);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = 'bold 16px "Source Code Pro", monospace';
+      ctx.fillText(`SDI-12 VWC · 1Hz ${clockStr}`, 22, 155);
 
+      // Rolling mini sparkline (right side)
+      const spX = 282;
+      const spY = 66;
+      const spW = 208;
+      const spH = 84;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+      ctx.fillRect(spX, spY, spW, spH);
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(spX, spY, spW, spH);
+
+      const pts = extra?.sparkline && extra.sparkline.length >= 2
+        ? extra.sparkline
+        : [vwcPct - 0.8, vwcPct - 0.4, vwcPct - 0.1, vwcPct];
+      const minV = Math.min(...pts) - 0.8;
+      const maxV = Math.max(...pts) + 0.8;
+      const span = Math.max(1.5, maxV - minV);
+      ctx.beginPath();
+      for (let i = 0; i < pts.length; i++) {
+        const px = spX + 8 + (i / (pts.length - 1)) * (spW - 16);
+        const py = spY + spH - 10 - ((pts[i] - minV) / span) * (spH - 20);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+
+      // Optimal moisture gauge bar with Wilting/FC green zone
+      const barX = 20;
+      const barY = 172;
+      const barW = 472;
+      const barH = 18;
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(barX, barY, barW, barH);
+      // Shaded optimal agronomic zone
+      const optStart = barX + (optMin / 100) * barW;
+      const optWidth = Math.max(18, ((optMax - optMin) / 100) * barW);
+      ctx.fillStyle = 'rgba(52, 211, 153, 0.34)';
+      ctx.fillRect(optStart, barY, optWidth, barH);
+      // Current VWC fill bar
+      const fillW = Math.max(6, Math.min(barW, (vwcPct / 50) * barW));
+      ctx.fillStyle = accentHex;
+      ctx.fillRect(barX, barY + 4, fillW, barH - 8);
+      // Pointer tick
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(barX + fillW - 3, barY - 3, 6, barH + 6);
+
+      // Bottom 4-metric telemetry row
       ctx.fillStyle = '#fb923c';
       ctx.font = 'bold 22px "Source Code Pro", monospace';
-      ctx.fillText(`EC ${ecDsM.toFixed(1)}  ${tempC.toFixed(0)}°C`, 16, 114);
+      ctx.textAlign = 'left';
+      ctx.fillText(`-${matric}kPa`, 20, 232);
+      ctx.fillStyle = '#facc15';
+      ctx.fillText(`EC ${ecDsM.toFixed(1)}`, 148, 232);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillText(`${tempC.toFixed(1)}°C`, 284, 232);
+      ctx.fillStyle = rootO2 < 60 ? '#f87171' : '#34d399';
+      ctx.textAlign = 'right';
+      ctx.fillText(`O₂ ${rootO2}%`, 492, 232);
 
       texture.needsUpdate = true;
     },
@@ -1732,15 +1870,15 @@ export function buildFarmLandscape(
   const groundMaps = createResearchFarmGroundMaps(anisotropy, disposables);
   const windUniform: WindUniforms = { uTime: { value: 0 }, uWindFactor: { value: 1.0 } };
 
-  const terrainGeo = new THREE.PlaneGeometry(98, 98, 48, 48);
+  const terrainGeo = new THREE.PlaneGeometry(176, 176, 68, 68);
   const tPos = terrainGeo.attributes.position;
   for (let i = 0; i < tPos.count; i++) {
     const vx = tPos.getX(i);
     const vy = tPos.getY(i);
     const r = Math.hypot(vx, vy);
-    if (r > 39.5) {
-      const lift = Math.min(2.6, Math.pow((r - 39.5) / 14.0, 1.35) * 1.95);
-      const undulation = Math.sin(vx * 0.32) * Math.cos(vy * 0.28) * 0.3;
+    if (r > 68.0) {
+      const lift = Math.min(3.6, Math.pow((r - 68.0) / 16.0, 1.35) * 2.25);
+      const undulation = Math.sin(vx * 0.25) * Math.cos(vy * 0.22) * 0.36;
       tPos.setZ(i, lift + undulation);
     }
   }
@@ -1799,8 +1937,8 @@ export function buildFarmLandscape(
   for (let i = 0; i < postsPerSide; i++) {
     const t = -fenceR + (i / (postsPerSide - 1)) * fenceR * 2;
     fencePositions.push([t, -fenceR, 0]);
-    // Leave central entry opening and front-left haul road gate open on +Z fence
-    if (Math.abs(t) > 1.8 && !(t > -13.2 && t < -7.2)) {
+    // Leave wide entry & haul-road gate open on +Z fence (road crosses around x = -4.7)
+    if (!(t > -7.6 && t < 2.2)) {
       fencePositions.push([t, fenceR, 0]);
     }
     // Leave haul road passage clear near bottom-left corner of -X fence
@@ -1828,7 +1966,7 @@ export function buildFarmLandscape(
   for (let i = -5; i <= 5; i++) {
     const pos = i * 2.46;
     railCoords.push([pos, -fenceR, 0]);
-    if (Math.abs(pos) > 2.2 && !(pos > -13.2 && pos < -7.2)) {
+    if (!(pos > -8.2 && pos < 2.4)) {
       railCoords.push([pos, fenceR, 0]);
     }
     if (!(pos > 7.6 && pos < 13.2)) {
@@ -1887,7 +2025,7 @@ export function buildFarmLandscape(
         // Keep pond basin, hero study tree, haul road, and distant FPO warehouse concrete apron free of stray trial crops
         if (Math.hypot(px - 10.4, pz - 7.2) < 3.0) continue;
         if (Math.hypot(px + 7.8, pz - 5.65) < 2.2) continue;
-        if (px > -29.0 && px < -14.0 && pz > 12.0 && pz < 26.5) continue;
+        if (px > -42.5 && px < -14.5 && pz > 14.5 && pz < 41.5) continue;
         validCropCoords.push({ x: px, z: pz, r, c });
       }
     }
@@ -2013,7 +2151,7 @@ export function buildFarmLandscape(
       if (Math.hypot(gx - 10.4, gz - 7.2) < 2.65) {
         gx += 3.0;
       }
-      if (gx > -29.0 && gx < -14.0 && gz > 12.0 && gz < 26.5) {
+      if (gx > -42.5 && gx < -14.5 && gz > 14.5 && gz < 41.5) {
         gz = 10.2 - gRand() * 1.4;
       }
     }
@@ -2111,24 +2249,25 @@ export function buildAtmosphereParticles(
   const dustMat = new THREE.PointsMaterial({
     color: 0xfef3c7,
     map: spriteTex,
-    size: 0.036,
+    size: 0.017,
     transparent: true,
-    opacity: 0.28,
+    opacity: 0.09,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
   const dustPoints = new THREE.Points(dustGeo, dustMat);
   dustPoints.frustumCulled = false;
 
-  // 2. Interior Volumetric Fogger Mist Cloud Puffs
+  // 2. Interior Volumetric Fogger Mist Cloud Puffs (superseded by silky shader vapour)
   const mistHazeGroup = new THREE.Group();
   const mistGeo = new THREE.SphereGeometry(0.48, 10, 8);
   const mistMat = new THREE.MeshBasicMaterial({
     color: 0xe2f3ed,
     transparent: true,
-    opacity: 0.075,
+    opacity: 0.0,
     depthWrite: false,
   });
+  mistHazeGroup.visible = false;
   const mistPuffs: AtmosphereParticleRig['mistPuffs'] = [];
   [-polyW * 0.62, 0, polyW * 0.62].forEach((mx, i) => {
     [-polyD * 0.52, polyD * 0.52].forEach((mz, j) => {

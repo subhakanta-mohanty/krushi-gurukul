@@ -305,19 +305,22 @@ export function computeFvcbPhotosynthesis(params: {
   const D = Math.max(0.18, vpdKpa);
   const T = clamp(leafTempC, 4, 46);
 
-  // Crop-calibrated 25°C biochemical capacities (Tomato/Pepper vs Hydroponic Lettuce)
-  const vcmax25 = modelId === 'hydroponic-nft' ? 68 : 96; // µmol m-2 s-1
-  const jmax25 = modelId === 'hydroponic-nft' ? 128 : 178; // µmol m-2 s-1
-  const rd25 = modelId === 'hydroponic-nft' ? 1.1 : 1.45;
-  const g1Medlyn = modelId === 'hydroponic-nft' ? 5.2 : 4.4; // kPa^0.5
+  // Crop-calibrated 25°C biochemical capacities (Tomato/Pepper vs Cool-Adapted Strawberry vs Hydroponic Lettuce)
+  const isStrawberry = modelId === 'strawberry-cocopeat';
+  const vcmax25 = modelId === 'hydroponic-nft' ? 68 : isStrawberry ? 84 : 96; // µmol m-2 s-1
+  const jmax25 = modelId === 'hydroponic-nft' ? 128 : isStrawberry ? 158 : 178; // µmol m-2 s-1
+  const rd25 = modelId === 'hydroponic-nft' ? 1.1 : isStrawberry ? 1.25 : 1.45;
+  const g1Medlyn = modelId === 'hydroponic-nft' ? 5.2 : isStrawberry ? 4.8 : 4.4; // kPa^0.5
   const g0 = 0.025; // residual cuticular/minimal conductance (mol m-2 s-1)
 
   // Bernacchi (2001) kinetic parameters at leaf temperature T
   const kc = arrhenius(404.9, 79430, T); // µmol/mol
   const ko = arrhenius(278.4, 36380, T); // mmol/mol
   const gammaStar = arrhenius(42.75, 37830, T); // µmol/mol
-  const vcmax = peakedArrhenius(vcmax25, 65330, 200000, 641, T) * (0.35 + 0.65 * stress);
-  const jmax = peakedArrhenius(jmax25, 43540, 200000, 640, T) * (0.4 + 0.6 * stress);
+  // Strawberry exhibits a cooler enzymatic thermal optimum (~22°C vs 26°C for tomato)
+  const dsOpt = isStrawberry ? 647 : 641;
+  const vcmax = peakedArrhenius(vcmax25, 65330, 200000, dsOpt, T) * (0.35 + 0.65 * stress);
+  const jmax = peakedArrhenius(jmax25, 43540, 200000, isStrawberry ? 646 : 640, T) * (0.4 + 0.6 * stress);
   const rd = arrhenius(rd25, 46390, T);
   const tpu = 0.118 * vcmax;
 
@@ -761,10 +764,13 @@ export function computeSoilThermalAndPhaseProfile(params: {
   };
 
   // 3-Phase volumetric pore-space breakdown per horizon (Mineral + Organic + Water + Air = 100%)
+  const isCoirSlab = profile.satPct >= 70;
   const buildPhase = (vwc: number, organicFracPct: number, porosityBonus = 0): HorizonPhaseBreakdown => {
-    const porosityPct = clamp(profile.satPct + porosityBonus, 34, 62);
+    const porosityPct = clamp(profile.satPct + porosityBonus, 34, isCoirSlab ? 85 : 62);
     const solidTotal = 100 - porosityPct;
-    const organicPct = Math.min(solidTotal * 0.35, organicFracPct);
+    const organicPct = isCoirSlab
+      ? Number((solidTotal * 0.88).toFixed(1))
+      : Math.min(solidTotal * 0.35, organicFracPct);
     const mineralPct = Math.max(0, solidTotal - organicPct);
     const waterPct = clamp(vwc, 1, porosityPct);
     const airPct = Math.max(0, porosityPct - waterPct);
@@ -774,15 +780,15 @@ export function computeSoilThermalAndPhaseProfile(params: {
       waterPct: Number(waterPct.toFixed(1)),
       airPct: Number(airPct.toFixed(1)),
       porosityPct: Number(porosityPct.toFixed(1)),
-      hypoxiaRisk: airPct < 10.0,
+      hypoxiaRisk: airPct < (isCoirSlab ? 14.0 : 10.0),
     };
   };
 
   const organicTop = soilType === 'silty-loam' ? 6.2 : soilType === 'clay-loam' ? 4.8 : 3.2;
   const phases: SoilPhaseProfile = {
-    topsoil: buildPhase(topsoilVwc, organicTop, 2.5),
+    topsoil: buildPhase(topsoilVwc, organicTop, isCoirSlab ? 1.5 : 2.5),
     loam: buildPhase(loamVwc, organicTop * 0.55, 0),
-    subsoil: buildPhase(subsoilVwc, organicTop * 0.2, -3.5),
+    subsoil: buildPhase(subsoilVwc, organicTop * 0.2, isCoirSlab ? -1.5 : -3.5),
   };
 
   return { thermal, phases };

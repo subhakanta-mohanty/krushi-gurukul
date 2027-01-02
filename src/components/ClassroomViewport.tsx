@@ -4,6 +4,12 @@ import {
   CameraPreset,
   ClimateMode,
   ClimateProfileId,
+  DripMode,
+  FpoDoorId,
+  FpoDoorMode,
+  FpoDoorSnapshot,
+  InteractiveBoardId,
+  LiveTelemetrySample,
   PhysicsSnapshot,
   PlantTelemetry,
   SensorNodeTelemetry,
@@ -11,8 +17,12 @@ import {
   ViewMode,
   WeatherId,
 } from '../types/classroom';
+import { LiveBoardControlPopup } from './LiveBoardControlPopup';
 import { CaretakerState, CaretakerTaskId } from '../simulation/caretakerSystem';
-import { getLiveActionAlert, SENSOR_NODE_SPECS } from '../data/agronomyData';
+import {
+  getLiveActionAlert,
+  STATION_SENSOR_SPECS,
+} from '../data/agronomyData';
 import {
   CLIMATE_PROFILES,
   classifyVpdStatus,
@@ -72,6 +82,13 @@ interface ClassroomViewportProps {
   cameraBookmarks?: CameraBookmark[];
   onSaveBookmark?: (bookmark: CameraBookmark) => void;
   onDeleteBookmark?: (id: string) => void;
+  telemetryHistory?: LiveTelemetrySample[];
+  onDripModeChange?: (mode: DripMode) => void;
+  onTogglePulseIrrigation?: () => void;
+  onRefillCistern?: () => void;
+  onToggleShowSensors?: () => void;
+  onHarvestLot?: () => void;
+  onDispatchOldestLot?: () => void;
 }
 
 const MODE_OPTIONS: Array<{ id: ViewMode; label: string; keyHint: string }> = [
@@ -92,8 +109,10 @@ const PRIMARY_CAMERA_PRESETS: Array<{ id: CameraPreset; label: string }> = [
 
 const EXTRA_CAMERA_PRESETS: Array<{ id: CameraPreset; label: string; hint: string }> = [
   { id: 'crop-macro', label: 'Crop Macro', hint: 'Close-up of canopy & fruit clusters' },
-  { id: 'warehouse-inside', label: 'Cold Room', hint: 'Inside FPO cold-storage chamber' },
-  { id: 'utility', label: 'Exhaust & Utility', hint: 'Rear exhaust fans, cistern & manifold' },
+  { id: 'warehouse-inside', label: 'FPO Cold Chamber', hint: 'Inside 26×20m Zone A racks & pre-cooler' },
+  { id: 'warehouse-grading', label: 'FPO Grading Hall', hint: 'Inside Zone B conveyor, SCADA & scale' },
+  { id: 'warehouse-walk', label: 'Walk Into FPO', hint: 'First-person walk through 5 FPO doors' },
+  { id: 'utility', label: 'Exhaust & Utility', hint: 'Rear exhaust fans, cistern & MCC panel' },
   { id: 'weather', label: 'Weather Station', hint: 'Outdoor anemometer & solar pyranometer' },
   { id: 'profile', label: 'Side Profile', hint: 'Level side view for soil cutaway' },
   { id: 'topdown', label: 'Top-Down', hint: 'Overhead plan layout of beds & aisles' },
@@ -157,6 +176,13 @@ export function ClassroomViewport({
   cameraBookmarks = [],
   onSaveBookmark,
   onDeleteBookmark,
+  telemetryHistory = [],
+  onDripModeChange,
+  onTogglePulseIrrigation,
+  onRefillCistern,
+  onToggleShowSensors,
+  onHarvestLot,
+  onDispatchOldestLot,
 }: ClassroomViewportProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<AgriSceneManager | null>(null);
@@ -167,6 +193,10 @@ export function ClassroomViewport({
 
   const [selectedSensor, setSelectedSensor] = useState<SensorNodeTelemetry | null>(null);
   const [selectedPlant, setSelectedPlant] = useState<PlantTelemetry | null>(null);
+  const [selectedBoardId, setSelectedBoardId] = useState<InteractiveBoardId | null>(null);
+  const [fpoDoorSnapshot, setFpoDoorSnapshot] = useState<FpoDoorSnapshot | null>(null);
+  const [hoverHint, setHoverHint] = useState<string | null>(null);
+  const [scaleTareKg, setScaleTareKg] = useState(0);
   const [activeCamPreset, setActiveCamPreset] = useState<CameraPreset | null>('isometric');
   const [navMode, setNavMode] = useState<'orbit' | 'pan'>('orbit');
   const [moreViewsOpen, setMoreViewsOpen] = useState(false);
@@ -206,7 +236,9 @@ export function ClassroomViewport({
           setActiveCamPreset(null);
         },
         onWalkthroughExit: () => {
-          setActiveCamPreset((prev) => (prev === 'walkthrough' ? null : prev));
+          setActiveCamPreset((prev) =>
+            prev === 'walkthrough' || prev === 'warehouse-walk' ? null : prev,
+          );
         },
         onSensorSelect: (sensor) => {
           setSelectedSensor(sensor);
@@ -216,11 +248,22 @@ export function ClassroomViewport({
           setSelectedPlant(plant);
           onPlantChangeRef.current?.(plant);
         },
+        onBoardSelect: (boardId) => {
+          setSelectedBoardId(boardId);
+        },
+        onFpoDoorChange: (snapshot) => {
+          setFpoDoorSnapshot(snapshot);
+        },
+        onHoverHint: (hint) => {
+          setHoverHint(hint);
+        },
         onContextError: () => {
           setWebglError(true);
         },
       });
       sceneRef.current = manager;
+      const initDoors = manager.getFpoDoorSnapshot();
+      if (initDoors) setFpoDoorSnapshot(initDoors);
     } catch {
       setWebglError(true);
     }
@@ -420,12 +463,52 @@ export function ClassroomViewport({
 
   const renderInspectorBody = () => {
     if (selectedSensor) {
+      const status = selectedSensor.status ?? 'Optimal';
+      const statusCls =
+        status === 'Stress'
+          ? 'bg-red-500/20 text-red-300 border-red-400/40'
+          : status === 'Watch'
+            ? 'bg-amber-500/20 text-amber-300 border-amber-400/40'
+            : 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40';
+      const gaugePct = selectedSensor.gaugePct ?? Math.max(4, Math.min(100, (selectedSensor.moisturePct / 50) * 100));
+      const optMin = selectedSensor.optimalMinPct ?? 30;
+      const optMax = selectedSensor.optimalMaxPct ?? 72;
+      const pts = selectedSensor.sparkline && selectedSensor.sparkline.length >= 2
+        ? selectedSensor.sparkline
+        : [selectedSensor.moisturePct - 0.5, selectedSensor.moisturePct];
+      const minV = Math.min(...pts) - 0.25;
+      const maxV = Math.max(...pts) + 0.25;
+      const spanV = Math.max(0.4, maxV - minV);
+      const sparkPoints = pts
+        .map((val, i) => {
+          const x = (i / Math.max(1, pts.length - 1)) * 78 + 2;
+          const y = 22 - ((val - minV) / spanV) * 18;
+          return `${x.toFixed(1)},${y.toFixed(1)}`;
+        })
+        .join(' ');
+      const metrics =
+        selectedSensor.metrics ?? [
+          { label: 'Matric', value: `${selectedSensor.matricKpa} kPa`, tone: 'nominal' as const },
+          { label: 'EC', value: `${selectedSensor.ecDsM} dS/m`, tone: 'nominal' as const },
+          { label: 'Temp', value: `${selectedSensor.tempC}°C`, tone: 'nominal' as const },
+          { label: 'Root O₂', value: `${physics.rootOxygenPct}%`, tone: 'nominal' as const },
+        ];
+      const primaryFill =
+        status === 'Stress' ? '#F87171' : status === 'Watch' ? '#FBBF24' : '#5EEAD4';
+
       return (
         <>
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-label text-label-md text-light-primary truncate">
-              {selectedSensor.label} · {selectedSensor.zone}
-            </span>
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="font-label text-label-md text-light-primary truncate">
+                {selectedSensor.label}
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded-sm border font-mono text-[10px] leading-none uppercase shrink-0 ${statusCls}`}
+              >
+                {status}
+              </span>
+            </div>
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
@@ -446,53 +529,119 @@ export function ClassroomViewport({
             </div>
           </div>
 
+          <div className="flex items-center justify-between font-mono text-[11px] text-light-on-surface-variant tabular-nums">
+            <span className="truncate">{selectedSensor.zone}</span>
+            <span className="shrink-0">
+              {selectedSensor.rssiDbm ?? -62} dBm · {selectedSensor.batteryPct ?? 95}%
+            </span>
+          </div>
+
           <div className="flex flex-col gap-1">
-            <div className="flex items-center justify-between font-mono text-mono-sm tabular-nums">
-              <span className="text-light-on-surface-variant">Soil Moisture</span>
-              <span className="text-light-primary">{selectedSensor.moisturePct}%</span>
+            <div className="flex items-end justify-between gap-2 font-mono tabular-nums">
+              <div className="flex flex-col min-w-0">
+                <span className="text-[11px] text-light-on-surface-variant truncate">
+                  {selectedSensor.primaryLabel ?? 'Soil Moisture'}
+                </span>
+                <div className="flex items-baseline gap-1">
+                  <span className="text-base font-bold text-light-primary leading-tight">
+                    {selectedSensor.primaryValue ?? selectedSensor.moisturePct}
+                    {selectedSensor.primaryUnit ?? '%'}
+                  </span>
+                  {selectedSensor.trendDelta && (
+                    <span className="text-[10px] text-light-secondary">
+                      {selectedSensor.trendDelta}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <svg viewBox="0 0 82 26" className="w-20 h-6 shrink-0" aria-hidden="true">
+                <rect x="0" y="0" width="82" height="26" rx="2" fill="#131C17" />
+                <polyline
+                  fill="none"
+                  stroke={primaryFill}
+                  strokeWidth="1.8"
+                  strokeLinejoin="round"
+                  points={sparkPoints}
+                />
+              </svg>
             </div>
-            <svg viewBox="0 0 200 10" className="w-full h-2.5" aria-hidden="true">
-              <rect x="0" y="2" width="200" height="6" rx="2" fill="#26322B" />
+            <svg viewBox="0 0 200 12" className="w-full h-3" aria-hidden="true">
+              <rect x="0" y="3" width="200" height="6" rx="2" fill="#26322B" />
+              <rect
+                x={(optMin / 100) * 200}
+                y="2"
+                width={Math.max(12, ((optMax - optMin) / 100) * 200)}
+                height="8"
+                rx="1.5"
+                fill="rgba(52, 211, 153, 0.28)"
+              />
               <rect
                 x="0"
-                y="2"
-                width={Math.max(4, Math.min(200, (selectedSensor.moisturePct / 50) * 200))}
-                height="6"
-                rx="2"
-                fill="#5EEAD4"
+                y="4"
+                width={Math.max(4, Math.min(200, (gaugePct / 100) * 200))}
+                height="4"
+                rx="1.5"
+                fill={primaryFill}
+              />
+              <rect
+                x={Math.max(2, Math.min(196, (gaugePct / 100) * 200 - 1.5))}
+                y="1"
+                width="3"
+                height="10"
+                rx="1"
+                fill="#FFFFFF"
               />
             </svg>
           </div>
 
-          <div className="grid grid-cols-3 gap-1 font-mono text-mono-sm tabular-nums text-light-on-surface">
-            <span>{selectedSensor.matricKpa} kPa</span>
-            <span>EC {selectedSensor.ecDsM}</span>
-            <span className="text-right">{selectedSensor.tempC}°C</span>
+          <div className="grid grid-cols-2 gap-x-2 gap-y-1 font-mono text-[11px] tabular-nums">
+            {metrics.slice(0, 4).map((m) => (
+              <div
+                key={m.label}
+                className="flex items-center justify-between gap-1 px-1.5 py-0.5 rounded-sm bg-light-surface-container-low/70"
+              >
+                <span className="text-light-on-surface-variant truncate">{m.label}</span>
+                <span
+                  className={
+                    m.tone === 'alert'
+                      ? 'text-red-300 font-semibold'
+                      : m.tone === 'warn'
+                        ? 'text-amber-300 font-semibold'
+                        : 'text-light-on-surface'
+                  }
+                >
+                  {m.value}
+                </span>
+              </div>
+            ))}
           </div>
 
-          <div className="flex items-center gap-1 pt-2 border-t border-light-outline-variant">
-            {SENSOR_NODE_SPECS.map((spec) => (
-              <button
-                key={spec.id}
-                type="button"
-                onClick={() => sceneRef.current?.selectSensorById(spec.id)}
-                className={`flex-1 py-1 rounded-sm font-mono text-mono-sm transition-colors duration-150 cursor-pointer ${
-                  selectedSensor.id === spec.id
-                    ? 'bg-light-primary text-light-on-primary'
-                    : 'bg-light-surface-container-low text-light-on-surface-variant hover:text-light-on-surface'
-                }`}
-              >
-                {spec.id}
-              </button>
-            ))}
-            {onOpenMicroscope && (
+          <div className="flex flex-col gap-1 pt-2 border-t border-light-outline-variant">
+            <div className="grid grid-cols-4 gap-1">
+              {STATION_SENSOR_SPECS.map((spec) => (
+                <button
+                  key={spec.id}
+                  type="button"
+                  onClick={() => sceneRef.current?.selectSensorById(spec.id)}
+                  title={spec.label}
+                  className={`py-1 rounded-sm font-mono text-[11px] transition-colors duration-150 cursor-pointer ${
+                    selectedSensor.id === spec.id
+                      ? 'bg-light-primary text-light-on-primary font-semibold'
+                      : 'bg-light-surface-container-low text-light-on-surface-variant hover:text-light-on-surface'
+                  }`}
+                >
+                  {spec.shortLabel}
+                </button>
+              ))}
+            </div>
+            {onOpenMicroscope && (selectedSensor.category === 'soil' || !selectedSensor.category) && (
               <button
                 type="button"
                 onClick={() => onOpenMicroscope('root-hair')}
                 title="Inspect root-hair & soil pore-space in 3D Microscope"
-                className="px-2 py-1 rounded-sm bg-light-primary/15 text-light-primary hover:bg-light-primary/25 font-mono text-mono-sm cursor-pointer shrink-0"
+                className="w-full py-1 rounded-sm bg-light-primary/15 text-light-primary hover:bg-light-primary/25 font-mono text-mono-sm cursor-pointer"
               >
-                200× Root
+                200× Root-Hair Microscope
               </button>
             )}
           </div>
@@ -1056,27 +1205,64 @@ export function ClassroomViewport({
             </div>
           )}
 
-          {/* Floating In-Room FPO Cold-Storage Environment & Auto Setup Card */}
+          {/* Floating In-Room Mega FPO Cold-Storage, Interior Views & 5-Door Access Card */}
           {warehouseState &&
-            (activeCamPreset === 'warehouse' || activeCamPreset === 'warehouse-inside') && (
+            selectedBoardId !== 'fpo-scada' &&
+            (activeCamPreset === 'warehouse' ||
+              activeCamPreset === 'warehouse-inside' ||
+              activeCamPreset === 'warehouse-grading' ||
+              activeCamPreset === 'warehouse-walk') && (
               <div
-                aria-label="FPO cold-room environment controls"
-                className="hidden sm:flex flex-col gap-2 absolute bottom-3 left-3 w-[300px] p-3 rounded-md bg-[#0b1518]/94 border border-light-primary/45 shadow-xl z-20"
+                aria-label="FPO cold-room environment and door controls"
+                className="hidden sm:flex flex-col gap-2 absolute bottom-3 left-3 w-[312px] p-3 rounded-md bg-[#071117]/95 border border-light-primary/45 shadow-xl z-20"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-label text-label-sm text-light-primary">
-                    FPO Cold-Room Environment
+                    Mega FPO Cold-Chain (26×20m)
                   </span>
-                  <button
-                    type="button"
-                    aria-pressed={warehouseState.autoSetupMode}
-                    onClick={() => onWarehouseAutoSetup?.()}
-                    className={`ui-btn px-2 py-0.5 text-[10px] ${
-                      warehouseState.autoSetupMode ? 'ui-btn-primary' : 'ui-btn-surface'
-                    }`}
-                  >
-                    {warehouseState.autoSetupMode ? 'Auto ON' : 'Auto Setup'}
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBoardId('fpo-scada')}
+                      className="ui-btn ui-btn-surface px-1.5 py-0.5 text-[10px]"
+                    >
+                      SCADA
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={warehouseState.autoSetupMode}
+                      onClick={() => onWarehouseAutoSetup?.()}
+                      className={`ui-btn px-2 py-0.5 text-[10px] ${
+                        warehouseState.autoSetupMode ? 'ui-btn-primary' : 'ui-btn-surface'
+                      }`}
+                    >
+                      {warehouseState.autoSetupMode ? 'Auto ON' : 'Auto Setup'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Interior Explore Quick Switcher */}
+                <div className="grid grid-cols-4 gap-1">
+                  {(
+                    [
+                      { id: 'warehouse', label: 'Exterior' },
+                      { id: 'warehouse-inside', label: 'Cold Bay' },
+                      { id: 'warehouse-grading', label: 'Grading' },
+                      { id: 'warehouse-walk', label: 'Walk In' },
+                    ] as Array<{ id: CameraPreset; label: string }>
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-pressed={activeCamPreset === item.id}
+                      onClick={() => handlePresetClick(item.id)}
+                      className={`ui-btn px-1 py-1 text-[10px] ${
+                        activeCamPreset === item.id ? 'ui-btn-primary' : 'ui-btn-surface'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
                 </div>
 
                 <div className="grid grid-cols-3 gap-1 font-mono text-[10px] tabular-nums text-light-on-surface-variant">
@@ -1085,7 +1271,60 @@ export function ClassroomViewport({
                   <span className="text-right">{warehouseState.ethylenePpm.toFixed(2)} ppm</span>
                 </div>
 
-                <label className="flex flex-col gap-1">
+                {/* 5-Door Master Switch + Individual Door Toggles */}
+                <div className="flex flex-col gap-1 pt-1 border-t border-light-outline-variant/50">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-label text-[10px] text-light-on-surface-variant">
+                      5 FPO Doors (Click 3D or Switch)
+                    </span>
+                    <div className="inline-flex gap-1">
+                      {(['auto', 'open', 'closed'] as FpoDoorMode[]).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          aria-pressed={fpoDoorSnapshot?.mode === m}
+                          onClick={() => sceneRef.current?.setFpoDoorMode(m)}
+                          className={`ui-btn px-1.5 py-0.5 text-[9px] ${
+                            fpoDoorSnapshot?.mode === m ? 'ui-btn-primary' : 'ui-btn-surface'
+                          }`}
+                        >
+                          {m === 'auto' ? 'Auto' : m === 'open' ? 'Open All' : 'Close'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {fpoDoorSnapshot && (
+                    <div className="grid grid-cols-5 gap-1">
+                      {(
+                        [
+                          { id: 'cold-blast', shortName: 'Cold', label: 'Cold-Room Blast Door' },
+                          { id: 'staff-entry', shortName: 'Staff', label: 'Staff Personnel Door' },
+                          { id: 'bay-1', shortName: 'Bay 1', label: 'Dispatch Bay #1 Shutter' },
+                          { id: 'bay-2', shortName: 'Bay 2', label: 'Reefer Bay #2 Shutter' },
+                          { id: 'internal-partition', shortName: 'Zone', label: 'Internal Partition Door' },
+                        ] as Array<{ id: FpoDoorId; shortName: string; label: string }>
+                      ).map((item) => {
+                        const state = fpoDoorSnapshot.doors[item.id];
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            title={`${item.label}: ${state.open ? 'Open' : 'Closed'} — click to toggle`}
+                            aria-pressed={state.open}
+                            onClick={() => sceneRef.current?.toggleFpoDoor(item.id)}
+                            className={`ui-btn px-1 py-0.5 text-[9px] ${
+                              state.open ? 'ui-btn-subtle' : 'ui-btn-surface'
+                            }`}
+                          >
+                            {item.shortName}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <label className="flex flex-col gap-0.5">
                   <div className="flex justify-between font-mono text-[10px] tabular-nums">
                     <span className="text-light-on-surface-variant">Target Temp</span>
                     <span className={warehouseState.targetTempC < 10 ? 'text-sky-300' : warehouseState.targetTempC > 16 ? 'text-accent' : 'text-light-primary'}>
@@ -1094,7 +1333,7 @@ export function ClassroomViewport({
                   </div>
                   <input
                     type="range"
-                    min={6}
+                    min={0.5}
                     max={22}
                     step={0.5}
                     value={warehouseState.targetTempC}
@@ -1104,54 +1343,6 @@ export function ClassroomViewport({
                     className="agri-slider w-full cursor-pointer"
                   />
                 </label>
-
-                <label className="flex flex-col gap-1">
-                  <div className="flex justify-between font-mono text-[10px] tabular-nums">
-                    <span className="text-light-on-surface-variant">Target RH</span>
-                    <span className="text-sky-300">{warehouseState.targetRhPct}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={65}
-                    max={96}
-                    step={1}
-                    value={warehouseState.targetRhPct}
-                    onChange={(e) =>
-                      onWarehousePatch?.({ targetRhPct: Number(e.target.value), autoSetupMode: false })
-                    }
-                    className="agri-slider w-full cursor-pointer"
-                  />
-                </label>
-
-                <div className="grid grid-cols-3 gap-1">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onWarehousePatch?.({ targetTempC: 14, targetRhPct: 90, autoSetupMode: false })
-                    }
-                    className="ui-btn ui-btn-surface px-1.5 py-1 text-[10px]"
-                  >
-                    Green 14°C
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onWarehousePatch?.({ targetTempC: 12.5, targetRhPct: 90, autoSetupMode: false })
-                    }
-                    className="ui-btn ui-btn-surface px-1.5 py-1 text-[10px]"
-                  >
-                    Mix 12.5°C
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onWarehousePatch?.({ targetTempC: 10.5, targetRhPct: 92, autoSetupMode: false })
-                    }
-                    className="ui-btn ui-btn-surface px-1.5 py-1 text-[10px]"
-                  >
-                    Ripe 10.5°C
-                  </button>
-                </div>
 
                 <div className="grid grid-cols-2 gap-1">
                   <button
@@ -1185,21 +1376,74 @@ export function ClassroomViewport({
                     Pre-Cool {warehouseState.hydroCoolerOn ? 'On' : 'Off'}
                   </button>
                 </div>
-
-                {warehouseState.autoSetupMode && warehouseState.lastAutoReason && (
-                  <p className="font-body text-[10px] leading-snug text-light-primary">
-                    {warehouseState.lastAutoReason}
-                  </p>
-                )}
               </div>
             )}
 
+          {/* Live 3D Board Control Popup (opened by clicking any 3D board or the Live Boards button) */}
+          {selectedBoardId && (
+            <LiveBoardControlPopup
+              boardId={selectedBoardId}
+              onSelectBoard={(id) => setSelectedBoardId(id)}
+              onClose={() => setSelectedBoardId(null)}
+              onFocusBoard={(id) => {
+                setActiveCamPreset(null);
+                sceneRef.current?.focusBoard(id);
+              }}
+              simState={simState}
+              physics={physics}
+              warehouseState={warehouseState}
+              fpoDoorSnapshot={fpoDoorSnapshot}
+              telemetryHistory={telemetryHistory}
+              scaleTareKg={scaleTareKg}
+              onDripModeChange={onDripModeChange}
+              onTogglePulseIrrigation={onTogglePulseIrrigation}
+              onRefillCistern={onRefillCistern}
+              onToggleShowSensors={onToggleShowSensors}
+              onToggleAutoClimate={onToggleAutoClimate}
+              onToggleVent={onToggleVent}
+              onToggleShade={onToggleShade}
+              onToggleFan={onToggleFan}
+              onToggleFogger={onToggleFogger}
+              onToggleGrowLight={onToggleGrowLight}
+              onToggleHaf={onToggleHaf}
+              onToggleCo2={onToggleCo2}
+              onWarehousePatch={onWarehousePatch}
+              onWarehouseAutoSetup={onWarehouseAutoSetup}
+              onHarvestLot={onHarvestLot}
+              onDispatchOldestLot={onDispatchOldestLot}
+              onSetFpoDoorMode={(mode) => sceneRef.current?.setFpoDoorMode(mode)}
+              onToggleFpoDoor={(doorId) => sceneRef.current?.toggleFpoDoor(doorId)}
+              onTareScale={() => {
+                sceneRef.current?.tareFpoScale();
+                setScaleTareKg(sceneRef.current?.getFpoScaleTareKg() ?? 0);
+              }}
+              onResetScaleTare={() => {
+                sceneRef.current?.resetFpoScaleTare();
+                setScaleTareKg(0);
+              }}
+              onInspectSensor={(sensorId) => {
+                sceneRef.current?.selectSensorById(sensorId);
+                sceneRef.current?.focusActiveSelection();
+              }}
+              onSelectCameraPreset={(preset) => handlePresetClick(preset)}
+            />
+          )}
+
+          {/* Subtle Interactive 3D Hover Hint (Doors & Live Boards) */}
+          {hoverHint && (
+            <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded bg-[#071117]/95 border border-light-primary/50 font-mono text-[11px] text-light-primary shadow-lg whitespace-nowrap">
+              {hoverHint}
+            </div>
+          )}
+
           {/* Contextual single-line Walk-Through guidance bar (visible only while walking) */}
-          {activeCamPreset === 'walkthrough' && (
+          {(activeCamPreset === 'walkthrough' || activeCamPreset === 'warehouse-walk') && (
             <div className="pointer-events-none absolute bottom-3 inset-x-0 z-20 flex justify-center px-3">
               <div className="pointer-events-auto inline-flex items-center gap-2.5 px-3 py-1.5 rounded-md bg-[#0f1613]/92 border border-light-primary/45 shadow-xl">
                 <span className="font-mono text-[11px] text-light-on-surface whitespace-nowrap">
-                  Drag to look · Scroll or WASD to walk · Esc to exit
+                  {activeCamPreset === 'warehouse-walk'
+                    ? 'FPO doors auto-open as you walk up (or click any door) · WASD/Scroll · Drag to look · Esc'
+                    : 'Drag to look · Scroll or WASD to walk · Esc to exit'}
                 </span>
                 <button
                   type="button"
@@ -1393,6 +1637,33 @@ export function ClassroomViewport({
           {/* Band 2: Quick Inspectors, Follow Mode, Solar Arc & Viewport Utilities */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                aria-pressed={selectedBoardId !== null}
+                onClick={() =>
+                  setSelectedBoardId((prev) =>
+                    prev
+                      ? null
+                      : activeCamPreset === 'warehouse' ||
+                          activeCamPreset === 'warehouse-inside' ||
+                          activeCamPreset === 'warehouse-grading' ||
+                          activeCamPreset === 'warehouse-walk'
+                        ? 'fpo-scada'
+                        : 'mcc-panel',
+                  )
+                }
+                title="Open 1-second live telemetry & control popup for MCC, Climate PLC, FPO SCADA, Weighbridge & LoRaWAN"
+                className={`ui-btn px-2.5 py-1 text-label-sm ${
+                  selectedBoardId !== null
+                    ? 'ui-btn-primary'
+                    : 'ui-btn-surface hover:text-light-primary'
+                }`}
+              >
+                <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                  monitoring
+                </span>
+                <span>Live Boards</span>
+              </button>
               {simState.showSensors && (
                 <button
                   type="button"
@@ -1697,7 +1968,7 @@ export function ClassroomViewport({
           if (selectedSensor) {
             return (
               <span className="text-light-primary">
-                Inspecting {selectedSensor.id} ({selectedSensor.moisturePct}% · {selectedSensor.matricKpa} kPa · O₂ {physics.rootOxygenPct}%) — click Focus or switch S-01–S-03.
+                Inspecting {selectedSensor.label} ({selectedSensor.primaryValue ?? selectedSensor.moisturePct}{selectedSensor.primaryUnit ?? '%'} · {selectedSensor.status ?? 'Optimal'}) — click Focus or switch station nodes.
               </span>
             );
           }

@@ -2,7 +2,11 @@ export type ViewMode = 'polyhouse' | 'soil' | 'moisture';
 
 export type NavSection = 'labs' | 'photosynthesis' | 'plan' | 'guide' | 'models';
 
-export type FarmModelId = 'polyhouse-drip' | 'hydroponic-nft' | 'open-furrow';
+export type FarmModelId =
+  | 'polyhouse-drip'
+  | 'strawberry-cocopeat'
+  | 'hydroponic-nft'
+  | 'open-furrow';
 
 export type SoilTypeId = 'sandy-loam' | 'silty-loam' | 'clay-loam';
 
@@ -29,9 +33,45 @@ export type CameraPreset =
   | 'weather'
   | 'warehouse'
   | 'warehouse-inside'
+  | 'warehouse-grading'
+  | 'warehouse-walk'
   | 'photosynthesis'
   | 'profile'
   | 'topdown';
+
+export type InteractiveBoardId =
+  | 'mcc-panel'
+  | 'climate-plc'
+  | 'fpo-scada'
+  | 'fpo-scale'
+  | 'lorawan-gateway';
+
+export type FpoDoorId =
+  | 'cold-blast'
+  | 'staff-entry'
+  | 'bay-1'
+  | 'bay-2'
+  | 'internal-partition';
+
+export type FpoDoorMode = 'auto' | 'open' | 'closed';
+
+export interface FpoDoorSnapshot {
+  mode: FpoDoorMode;
+  doors: Record<FpoDoorId, { open: boolean; openFrac: number; manualOverride: boolean | null }>;
+}
+
+export interface LiveTelemetrySample {
+  ts: string;
+  tempC: number;
+  rhPct: number;
+  vpdKpa: number;
+  solarKw: number;
+  loadKw: number;
+  coldTempC: number;
+  coldLoadKw: number;
+  storedKg: number;
+  ecDsM: number;
+}
 
 export type HealthState = 'OPTIMAL' | 'OVER-SATURATED' | 'DRY STRESS';
 
@@ -238,6 +278,20 @@ export interface ComparisonBaseline {
   historySnapshot: HistoryPoint[];
 }
 
+export type SensorCategory =
+  | 'soil'
+  | 'climate'
+  | 'weather'
+  | 'canopy'
+  | 'fertigation'
+  | 'gateway';
+
+export interface SensorMetricItem {
+  label: string;
+  value: string;
+  tone?: 'nominal' | 'warn' | 'alert';
+}
+
 export interface SensorNodeTelemetry {
   id: string;
   label: string;
@@ -247,6 +301,19 @@ export interface SensorNodeTelemetry {
   matricKpa: number;
   ecDsM: number;
   tempC: number;
+  category?: SensorCategory;
+  status?: 'Optimal' | 'Watch' | 'Stress';
+  rssiDbm?: number;
+  batteryPct?: number;
+  primaryLabel?: string;
+  primaryValue?: string;
+  primaryUnit?: string;
+  gaugePct?: number;
+  optimalMinPct?: number;
+  optimalMaxPct?: number;
+  trendDelta?: string;
+  sparkline?: number[];
+  metrics?: SensorMetricItem[];
 }
 
 export interface PlantTelemetry {
@@ -277,6 +344,7 @@ export interface QAMessage {
 export interface FarmModelPreset {
   id: FarmModelId;
   unitCode: string;
+  shortName: string;
   title: string;
   cropType: string;
   cycleDays: number;
@@ -288,6 +356,12 @@ export interface FarmModelPreset {
   defaultDepth: number;
   defaultSoilType: SoilTypeId;
   defaultMode: ViewMode;
+  defaultPulse?: boolean;
+  defaultClimateProfile?: ClimateProfileId;
+  growingMediumLabel: string;
+  climateSweetSpot: string;
+  fertigationSummary: string;
+  coldChainSummary: string;
   mediaPrep: string;
   targetYieldKgSqM: number;
   description: string;

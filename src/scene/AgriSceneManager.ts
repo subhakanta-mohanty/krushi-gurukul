@@ -10,6 +10,10 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   CameraPreset,
+  FpoDoorId,
+  FpoDoorMode,
+  FpoDoorSnapshot,
+  InteractiveBoardId,
   PhysicsSnapshot,
   PlantTelemetry,
   SensorNodeTelemetry,
@@ -17,6 +21,7 @@ import {
   SoilTypeId,
 } from '../types/classroom';
 import {
+  computeAllSensorReadings,
   computePlantTelemetry,
   computeProbeReadings,
   SENSOR_NODE_SPECS,
@@ -103,6 +108,11 @@ import {
   getFarmActorGroundY,
   WH_COLD_DOOR_WORLD_X,
   WH_COLD_DOOR_WORLD_Z,
+  WH_D,
+  WH_RAMP_FOOT_WORLD_Z,
+  WH_W,
+  WH_WORLD_X,
+  WH_WORLD_Z,
 } from './farmRoadPath';
 import { CaretakerMode, CaretakerTaskId, PolyhouseDoorMode } from '../simulation/caretakerSystem';
 import { buildPolyhouseDoors3D, PolyhouseDoorsRig } from './polyhouseDoors3D';
@@ -157,6 +167,18 @@ import {
   buildHydraulicAndElectricalSystem,
   HydraulicAndElectricalRig,
 } from './hydraulicAndElectrical3D';
+import {
+  buildPrecisionSensorsUpgrade,
+  PrecisionSensorsRig,
+} from './precisionSensorsUpgrade3D';
+import {
+  buildStrawberryTabletopSystem,
+  StrawberryTabletopRig,
+} from './strawberryTabletop3D';
+import {
+  buildPolyhouseNextMicroDetails,
+  PolyhouseNextMicroRig,
+} from './polyhouseNextMicro3D';
 
 // Pre-allocated math helpers (zero GC in render loop)
 const _vec3A = new THREE.Vector3();
@@ -485,7 +507,7 @@ interface PlantItem {
   flowersGroup?: THREE.Group;
   fruitsGroup?: THREE.Group;
   trellisTwine?: THREE.Mesh;
-  cropKind: 'tomato' | 'lettuce' | 'pepper';
+  cropKind: 'tomato' | 'strawberry' | 'lettuce' | 'pepper';
 }
 
 interface SensorItem {
@@ -507,6 +529,9 @@ export interface AgriSceneCallbacks {
   onWalkthroughExit?: () => void;
   onSensorSelect?: (sensor: SensorNodeTelemetry | null) => void;
   onPlantSelect?: (plant: PlantTelemetry | null) => void;
+  onBoardSelect?: (boardId: InteractiveBoardId | null) => void;
+  onFpoDoorChange?: (snapshot: FpoDoorSnapshot) => void;
+  onHoverHint?: (hint: string | null) => void;
   onContextError?: () => void;
 }
 
@@ -649,6 +674,8 @@ export class AgriSceneManager {
   private roadFpoMicroRig: RoadAndFpoMicroRig | null = null;
   private waterSolarGraphicsRig: WaterSolarGraphicsRig | null = null;
   private hydraulicElectricalRig: HydraulicAndElectricalRig | null = null;
+  private precisionSensorsRig: PrecisionSensorsRig | null = null;
+  private polyhouseNextMicroRig: PolyhouseNextMicroRig | null = null;
   private cisternMeniscusUniforms: CisternMeniscusUniforms | null = null;
   private groundPvUniforms: SolarSiliconUniforms | null = null;
   private pvRackGroup: THREE.Group | null = null;
@@ -665,12 +692,15 @@ export class AgriSceneManager {
     soilSliceZ: 0,
     faultMode: 'none',
     soilOverlayMode: 'moisture',
-    showPhotosynthesisSystem: true,
-    showAirflowStreamlines: true,
+    showPhotosynthesisSystem: false,
+    showAirflowStreamlines: false,
     showStickyTraps: true,
   };
   private warehouseRig: PackhouseWarehouseRig | null = null;
   private warehouseState: WarehouseState = createInitialWarehouseState();
+  private hoveredHint: string | null = null;
+  private lastFpoDoorSig = '';
+  private lastSoilOledSec = -1;
   private ceaEcologyRig: CeaEcologyRig | null = null;
   private caretakerRig: CaretakerRig | null = null;
   private polyhouseDoorsRig: PolyhouseDoorsRig | null = null;
@@ -726,7 +756,8 @@ export class AgriSceneManager {
   private sunBeamsGroup = new THREE.Group();
   private sunBeamMat!: THREE.MeshBasicMaterial;
   private ledConesGroup = new THREE.Group();
-  private ledConeMat!: THREE.MeshBasicMaterial;
+  private ledConeMat!: THREE.ShaderMaterial;
+  private padWetFilmMat: THREE.ShaderMaterial | null = null;
   private anemometerRotor!: THREE.Group;
   private windVaneRotor!: THREE.Group;
   private hemiLight!: THREE.HemisphereLight;
@@ -747,6 +778,7 @@ export class AgriSceneManager {
   private droplets: DropletItem[] = [];
 
   private tomatoPlantsGroup = new THREE.Group();
+  private strawberryRig: StrawberryTabletopRig | null = null;
   private lettucePlantsGroup = new THREE.Group();
   private pepperPlantsGroup = new THREE.Group();
   private animatedPlants: PlantItem[] = [];
@@ -916,7 +948,7 @@ export class AgriSceneManager {
       this.dynamicSkyIbl = new DynamicSkyIblController(this.renderer, this.isSoftwareGl);
     }
 
-    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 220);
+    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 260);
     this.setCameraFromAngles(DEFAULT_YAW_RAD, DEFAULT_PITCH_RAD, DEFAULT_DISTANCE);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -927,7 +959,7 @@ export class AgriSceneManager {
     this.controls.panSpeed = 0.85;
     this.controls.zoomSpeed = 0.95;
     this.controls.minDistance = 0.85;
-    this.controls.maxDistance = 54.0;
+    this.controls.maxDistance = 76.0;
     this.controls.minPolarAngle = 0.08;
     // Allow smooth upward tilt up to ~75° toward the sun & sky; enforceCameraGroundSafety lifts
     // camera + target together so the camera never clips underground while preserving full Orbit/Zoom/Pan.
@@ -1023,6 +1055,25 @@ export class AgriSceneManager {
       disposables: this.disposables,
     });
     this.rootGroup.add(this.hydraulicElectricalRig.group);
+    this.precisionSensorsRig = buildPrecisionSensorsUpgrade({
+      polyW: POLY_W,
+      polyD: POLY_D,
+      polyH: POLY_H,
+      anisotropy: maxAniso,
+      disposables: this.disposables,
+    });
+    this.rootGroup.add(this.precisionSensorsRig.group);
+    this.polyhouseNextMicroRig = buildPolyhouseNextMicroDetails({
+      polyW: POLY_W,
+      polyD: POLY_D,
+      polyH: POLY_H,
+      polyRidge: POLY_RIDGE,
+      bedXs: BED_XS,
+      plantZs: PLANT_ZS,
+      anisotropy: maxAniso,
+      disposables: this.disposables,
+    });
+    this.rootGroup.add(this.polyhouseNextMicroRig.group);
     this.coolingPlumeRig = buildCoolingPadPlumeRig({
       polyW: POLY_W,
       polyD: POLY_D,
@@ -1192,9 +1243,9 @@ export class AgriSceneManager {
 
       const bloomPass = new UnrealBloomPass(
         new THREE.Vector2(Math.max(1, Math.floor(width / 2)), Math.max(1, Math.floor(height / 2))),
-        0.1,
-        0.28,
-        0.95,
+        0.075,
+        0.36,
+        1.12,
       );
       composer.addPass(bloomPass);
 
@@ -1289,13 +1340,13 @@ export class AgriSceneManager {
       key.shadow.mapSize.set(2048, 2048);
       key.shadow.radius = 2.4;
       key.shadow.camera.near = 1;
-      key.shadow.camera.far = 76;
-      key.shadow.camera.left = -28;
-      key.shadow.camera.right = 18;
-      key.shadow.camera.top = 24;
-      key.shadow.camera.bottom = -24;
-      key.shadow.bias = -0.00028;
-      key.shadow.normalBias = 0.015;
+      key.shadow.camera.far = 132;
+      key.shadow.camera.left = -54;
+      key.shadow.camera.right = 24;
+      key.shadow.camera.top = 48;
+      key.shadow.camera.bottom = -36;
+      key.shadow.bias = -0.00018;
+      key.shadow.normalBias = 0.011;
     }
     this.keyLight = key;
     this.scene.add(key);
@@ -2974,8 +3025,28 @@ export class AgriSceneManager {
     this.pollinatorBees = beesBuilt.bees;
     this.rootGroup.add(this.pollinatorsGroup);
 
+    // 4. Elevated Coco-Peat Tabletop Gutters & Strawberry Plants (Unit 06)
+    this.strawberryRig = buildStrawberryTabletopSystem({
+      bedXs: BED_XS,
+      plantZs: PLANT_ZS,
+      foliageMat: this.foliageMat,
+      crownMat,
+      plantHitGeo,
+      plantHitMat,
+      disposables: this.disposables,
+    });
+    this.strawberryRig.racksGroup.visible = false;
+    this.strawberryRig.plantsGroup.visible = false;
+    this.strawberryRig.rootsGroup.visible = false;
+    for (const entry of this.strawberryRig.plantEntries) {
+      this.animatedPlants.push(entry);
+    }
+
     this.rootGroup.add(
       this.tomatoPlantsGroup,
+      this.strawberryRig.racksGroup,
+      this.strawberryRig.plantsGroup,
+      this.strawberryRig.rootsGroup,
       this.lettucePlantsGroup,
       this.pepperPlantsGroup,
     );
@@ -3506,13 +3577,43 @@ export class AgriSceneManager {
     const ledHousingGeo = new THREE.BoxGeometry(0.09, 0.032, pd * 1.65);
     const ledStripGeo = new THREE.BoxGeometry(0.055, 0.012, pd * 1.62);
     const ledConeGeo = new THREE.CylinderGeometry(0.08, 0.56, ph * 0.78, 10, 1, true);
-    this.ledConeMat = new THREE.MeshBasicMaterial({
-      color: 0xf472b6,
+    this.ledConeMat = new THREE.ShaderMaterial({
       transparent: true,
-      opacity: 0.065,
-      blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uOpacity: { value: 0.0 },
+        uColor: { value: new THREE.Color(0xf9a8d4) },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        varying vec3 vNormalW;
+        varying vec3 vWorldPos;
+        void main() {
+          vUv = uv;
+          vNormalW = normalize(mat3(modelMatrix) * normal);
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        varying vec2 vUv;
+        varying vec3 vNormalW;
+        varying vec3 vWorldPos;
+        uniform float uOpacity;
+        uniform vec3 uColor;
+        void main() {
+          float topFade = smoothstep(1.0, 0.84, vUv.y);
+          float botFade = smoothstep(0.0, 0.65, vUv.y);
+          vec3 viewDir = normalize(cameraPosition - vWorldPos);
+          float fresnelSoft = pow(abs(dot(normalize(vNormalW), viewDir)), 1.5);
+          float alpha = topFade * botFade * fresnelSoft * uOpacity;
+          if (alpha < 0.002) discard;
+          gl_FragColor = vec4(uColor, alpha);
+        }
+      `,
     });
     const trapGeo = new THREE.BoxGeometry(0.11, 0.16, 0.006);
 
@@ -3847,35 +3948,53 @@ export class AgriSceneManager {
     });
     const padGeo = new THREE.BoxGeometry(3.25, 0.96, 0.075);
     const padHeaderGeo = new THREE.BoxGeometry(3.32, 0.05, 0.1);
-    const padWaterGeo = new THREE.BoxGeometry(0.022, 0.13, 0.022);
-    const padWaterMat = new THREE.MeshBasicMaterial({
-      color: 0x5eead4,
+    // Silky glistening wet-cellulose water-film shader hugging the front cooling pads (replaces rigid white ticks)
+    const padWetSheetGeo = new THREE.PlaneGeometry(3.18, 0.9);
+    const padWetFilmMat = new THREE.ShaderMaterial({
       transparent: true,
-      opacity: 0.55,
+      depthWrite: false,
+      uniforms: {
+        uTime: { value: 0 },
+        uActive: { value: 0 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        varying vec2 vUv;
+        uniform float uTime;
+        uniform float uActive;
+        void main() {
+          float flute = sin(vUv.x * 115.0) * 0.5 + 0.5;
+          float trickle = sin(vUv.y * 28.0 + uTime * 3.8 + sin(vUv.x * 38.0) * 2.2) * 0.5 + 0.5;
+          float sheen = smoothstep(0.55, 0.96, trickle * 0.65 + flute * 0.35);
+          float edgeFade = smoothstep(0.0, 0.08, vUv.x) * smoothstep(1.0, 0.92, vUv.x)
+                         * smoothstep(0.0, 0.1, vUv.y) * smoothstep(1.0, 0.9, vUv.y);
+          float alpha = (0.06 + sheen * 0.16) * edgeFade * uActive;
+          if (alpha < 0.004) discard;
+          gl_FragColor = vec4(0.68, 0.94, 0.92, alpha);
+        }
+      `,
     });
-    [-2.95, 2.95].forEach((px, pIdx) => {
+    this.padWetFilmMat = padWetFilmMat;
+    [-2.95, 2.95].forEach((px) => {
       const pad = new THREE.Mesh(padGeo, padMat);
       pad.position.set(px, 0.68, pd);
       const header = new THREE.Mesh(padHeaderGeo, housingMat);
       header.position.set(px, 1.18, pd);
       const trough = new THREE.Mesh(padHeaderGeo, housingMat);
       trough.position.set(px, 0.18, pd);
+      const wetSheet = new THREE.Mesh(padWetSheetGeo, padWetFilmMat);
+      wetSheet.position.set(px, 0.68, pd + 0.042);
+      this.padWaterGroup.add(wetSheet);
       this.polyhouseGroup.add(pad, header, trough);
-
-      for (let dIdx = 0; dIdx < 6; dIdx++) {
-        const dropX = px - 1.25 + dIdx * 0.5;
-        const drop = new THREE.Mesh(padWaterGeo, padWaterMat);
-        drop.position.set(dropX, 1.08, pd + 0.048);
-        this.padWaterGroup.add(drop);
-        this.padWaterDrops.push({
-          mesh: drop,
-          px: dropX,
-          phase: (dIdx * 0.17 + pIdx * 0.37) % 1,
-        });
-      }
     });
     this.polyhouseGroup.add(this.padWaterGroup);
-    this.disposables.push(padWaterGeo, padWaterMat);
+    this.disposables.push(padWetSheetGeo, padWetFilmMat);
     // Commercial Biosecurity Front Double-Door Airlock + Rear Utility Service Door System
     this.polyhouseDoorsRig = buildPolyhouseDoors3D({
       polyW: pw,
@@ -4466,9 +4585,38 @@ export class AgriSceneManager {
     this.sensorSelectRing.visible = false;
     this.sensorsGroup.add(this.sensorSelectRing);
 
+    const tdrProngGeo = new THREE.CylinderGeometry(0.0038, 0.0028, 1.0, 6);
+    const solarCapGeo = new THREE.BoxGeometry(0.092, 0.01, 0.072);
+    const solarCapMat = new THREE.MeshPhysicalMaterial({
+      color: 0x0f2547,
+      roughness: 0.14,
+      metalness: 0.35,
+      clearcoat: 1.0,
+    });
+    const probeAntGeo = new THREE.CylinderGeometry(0.0032, 0.0045, 0.17, 6);
+    const probeGlandGeo = new THREE.CylinderGeometry(0.011, 0.012, 0.022, 8);
+    const probeBrassMat = new THREE.MeshStandardMaterial({
+      color: 0xd4a44d,
+      roughness: 0.28,
+      metalness: 0.88,
+    });
+    const probeHoodGeo = new THREE.BoxGeometry(0.24, 0.008, 0.044);
+    const probeAoGeo = new THREE.CircleGeometry(0.11, 18);
+    probeAoGeo.rotateX(-Math.PI / 2);
+    const probeAoMat = new THREE.MeshBasicMaterial({
+      color: 0x070c09,
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+    });
+
     SENSOR_NODE_SPECS.forEach((s) => {
       const g = new THREE.Group();
       g.position.set(s.pos[0], s.pos[1], s.pos[2]);
+
+      const aoDisc = new THREE.Mesh(probeAoGeo, probeAoMat);
+      aoDisc.position.y = 0.006;
+      g.add(aoDisc);
 
       const rod = new THREE.Mesh(rodGeo, rodMat);
       rod.position.y = 0.22;
@@ -4477,23 +4625,54 @@ export class AgriSceneManager {
       const cable = new THREE.Mesh(cableGeo, headMat);
       g.add(cable);
 
+      // 3-prong stainless TDR rods attached to subRod (visible in Soil Cutaway / Moisture Map)
       const subRod = new THREE.Mesh(subRodGeo, subRodMat);
       subRod.renderOrder = 1;
+      const prongL = new THREE.Mesh(tdrProngGeo, rodMat);
+      prongL.position.set(-0.024, 0, 0);
+      const prongR = new THREE.Mesh(tdrProngGeo, rodMat);
+      prongR.position.set(0.024, 0, 0);
+      subRod.add(prongL, prongR);
       g.add(subRod);
 
       const collar = new THREE.Mesh(collarGeo, headMat);
       collar.position.y = 0.04;
       g.add(collar);
 
+      // IP67 brass cable gland at collar
+      const gland = new THREE.Mesh(probeGlandGeo, probeBrassMat);
+      gland.position.set(0.028, 0.068, 0);
+      g.add(gland);
+
       const head = new THREE.Mesh(headGeo, headMat);
       head.position.y = 0.45;
       head.rotation.x = 0.22;
       g.add(head);
 
+      // Mini angled monocrystalline solar trickle-charge cap atop probe head
+      const solarCap = new THREE.Mesh(solarCapGeo, solarCapMat);
+      solarCap.position.set(0, 0.502, -0.008);
+      solarCap.rotation.x = 0.28;
+      g.add(solarCap);
+
+      // LoRaWAN SMA whip antenna on probe head
+      const ant = new THREE.Mesh(probeAntGeo, headMat);
+      ant.position.set(0.048, 0.57, -0.025);
+      const antNut = new THREE.Mesh(probeGlandGeo, probeBrassMat);
+      antNut.scale.setScalar(0.65);
+      antNut.position.set(0.048, 0.49, -0.025);
+      g.add(ant, antNut);
+
       const oled = createProbeOledDisplay(oledGeo, anisotropy);
       oled.mesh.position.set(0, 0.515, 0.045);
       oled.mesh.rotation.x = -0.34;
       g.add(oled.mesh);
+
+      // Anti-glare OLED polycarbonate sun hood
+      const oledHood = new THREE.Mesh(probeHoodGeo, headMat);
+      oledHood.position.set(0, 0.568, 0.042);
+      oledHood.rotation.x = -0.22;
+      g.add(oledHood);
 
       const beaconMat = new THREE.MeshStandardMaterial({
         color: 0xfb923c,
@@ -4531,6 +4710,15 @@ export class AgriSceneManager {
     this.disposables.push(
       rodGeo,
       subRodGeo,
+      tdrProngGeo,
+      solarCapGeo,
+      solarCapMat,
+      probeAntGeo,
+      probeGlandGeo,
+      probeBrassMat,
+      probeHoodGeo,
+      probeAoGeo,
+      probeAoMat,
       collarGeo,
       headGeo,
       cableGeo,
@@ -4686,17 +4874,26 @@ export class AgriSceneManager {
     }
 
     const isNft = state.modelId === 'hydroponic-nft';
-    this.soilGroup.visible = !isNft;
-    this.moisturePlumesGroup.visible = !isNft;
-    this.drainPipesGroup.visible = !isNft;
+    const isStrawberry = state.modelId === 'strawberry-cocopeat';
+    const isSoilless = isNft || isStrawberry;
+    this.soilGroup.visible = !isSoilless;
+    this.moisturePlumesGroup.visible = !isSoilless;
+    this.drainPipesGroup.visible = !isSoilless;
     this.raisedBedsGroup.visible = state.modelId === 'polyhouse-drip';
     this.tomatoPlantsGroup.visible = state.modelId === 'polyhouse-drip';
+
+    if (this.strawberryRig) {
+      this.strawberryRig.racksGroup.visible = isStrawberry;
+      this.strawberryRig.plantsGroup.visible = isStrawberry;
+      this.strawberryRig.rootsGroup.visible = isStrawberry && state.showRoots;
+    }
 
     this.nftChannelsGroup.visible = isNft;
     this.lettucePlantsGroup.visible = isNft;
 
     this.furrowBedsGroup.visible = state.modelId === 'open-furrow';
     this.pepperPlantsGroup.visible = state.modelId === 'open-furrow';
+    this.dripPipesGroup.visible = !isStrawberry;
     if (isNft) {
       this.dripPipesGroup.position.set(0.105, 0.015, 0);
     } else if (state.modelId === 'open-furrow') {
@@ -4720,6 +4917,10 @@ export class AgriSceneManager {
       if (isNft) {
         s.group.position.set(s.basePos[0] + 0.24, 0.08, s.basePos[2]);
         s.subRod.visible = false;
+      } else if (isStrawberry) {
+        // Seat substrate probes cleanly inside the elevated coco-peat grow slabs on the tabletop gutters
+        s.group.position.set(s.basePos[0] + 0.04, 0.985, s.basePos[2]);
+        s.subRod.visible = false;
       } else {
         const ridgeY = state.modelId === 'open-furrow' ? 0.1 : 0.09;
         s.group.position.set(s.basePos[0], ridgeY, s.basePos[2]);
@@ -4737,6 +4938,16 @@ export class AgriSceneManager {
           reading.ecDsM,
           reading.tempC,
           this.selectedSensorId === s.id,
+          {
+            matricKpa: reading.matricKpa,
+            rootOxygenPct: this.physics.rootOxygenPct,
+            status: reading.status,
+            optMinPct: reading.optimalMinPct,
+            optMaxPct: reading.optimalMaxPct,
+            sparkline: reading.sparkline,
+            batteryPct: reading.batteryPct,
+            isDay: this.lastIsDay,
+          },
         );
       }
     });
@@ -4882,29 +5093,25 @@ export class AgriSceneManager {
       : THREE.MathUtils.lerp(1.07, 0.99, sunDayFactor) * (1.0 - cloudCoverFrac * 0.04);
     this.renderer.toneMappingExposure = targetExposure;
 
-    this.growStripMat.emissiveIntensity = climate.growLightActive ? (isDay ? 2.1 : 2.85) : 0.0;
-    this.growSpotLight.intensity = climate.growLightActive ? (isDay ? 1.65 : 3.1) : 0.0;
+    this.growStripMat.emissiveIntensity = climate.growLightActive ? (isDay ? 1.55 : 2.25) : 0.0;
+    this.growSpotLight.intensity = climate.growLightActive ? (isDay ? 1.5 : 2.85) : 0.0;
     this.ledConesGroup.visible = climate.growLightActive && state.mode === 'polyhouse' && state.modelId !== 'open-furrow';
-    this.ledConeMat.opacity = climate.growLightActive ? (isDay ? 0.055 : 0.095) : 0.0;
+    this.ledConeMat.uniforms.uOpacity.value = climate.growLightActive ? (isDay ? 0.042 : 0.078) : 0.0;
 
-    // Tilt volumetric solar beams opposite sun direction during clear daytime
+    // Duplicate cone sunbeams disabled (superseded by single soft Fresnel sun-shaft shader in cinematicGraphics3D)
     const showSunBeams =
       isDay &&
-      sunDayFactor > 0.14 &&
+      sunDayFactor > 0.28 &&
       !climate.shadeActive &&
-      cloudCoverFrac < 0.65 &&
+      cloudCoverFrac < 0.52 &&
       state.mode === 'polyhouse';
-    this.sunBeamsGroup.visible = showSunBeams;
-    if (showSunBeams) {
-      this.sunBeamsGroup.rotation.z = THREE.MathUtils.clamp(-sunAzimuthX * 0.34, -0.35, 0.35);
-      this.sunBeamMat.opacity = (0.01 + sunDayFactor * 0.024) * (1 - cloudCoverFrac * 0.7);
-    }
+    this.sunBeamsGroup.visible = false;
 
-    this.rootsGroup.visible = state.showRoots;
+    this.rootsGroup.visible = state.showRoots && !isStrawberry;
     if (isNft) {
       this.rootsGroup.position.y = 0.152;
       this.rootsGroup.scale.y = 0.14 + this.physics.growthProgress * 0.1;
-    } else {
+    } else if (!isStrawberry) {
       const rootRatio = THREE.MathUtils.clamp(this.physics.activeRootDepthCm / 55, 0.25, 1.08);
       const maxFit = totalDepth * 1.45;
       this.rootsGroup.position.y = 0;
@@ -4917,17 +5124,21 @@ export class AgriSceneManager {
       state.mode === 'polyhouse' && state.modelId !== 'open-furrow';
     this.polyhouseGroup.visible = showPolyhouse;
     this.trellisWiresGroup.visible = showPolyhouse && state.modelId === 'polyhouse-drip';
-    this.foggerGroup.visible = showPolyhouse && climate.foggerActive;
-    this.airflowGroup.visible = showPolyhouse && climate.fansActive;
+    // Raw fogger dots, box airflow bars, and sphere mist haze superseded by silky GLSL shader vapour
+    this.foggerGroup.visible = false;
+    this.airflowGroup.visible = false;
     this.padWaterGroup.visible = showPolyhouse && climate.fansActive;
-    this.ventPlumesGroup.visible = showPolyhouse && climate.ventOpen;
-    this.nftWaterMat.emissiveIntensity = this.physics.irrigationActive ? 0.52 : 0.18;
+    if (this.padWetFilmMat) {
+      this.padWetFilmMat.uniforms.uActive.value = showPolyhouse && climate.fansActive ? 1.0 : 0.0;
+    }
+    this.ventPlumesGroup.visible = false;
+    this.nftWaterMat.emissiveIntensity = this.physics.irrigationActive ? 0.44 : 0.16;
     this.nftBubblesGroup.visible = isNft && this.physics.irrigationActive;
 
-    // Atmospheric dust motes, volumetric fogger mist & fertigation A/B micro-bubbles
+    // Subtle sunlit dust motes (bright clear daylight only) & fertigation A/B micro-bubbles
     if (this.atmosphereRig) {
-      this.atmosphereRig.dustPoints.visible = showSunBeams;
-      this.atmosphereRig.mistHazeGroup.visible = showPolyhouse && climate.foggerActive;
+      this.atmosphereRig.dustPoints.visible = showSunBeams && showPolyhouse;
+      this.atmosphereRig.mistHazeGroup.visible = false;
       this.atmosphereRig.tankBubblesGroup.visible = showPolyhouse && this.physics.irrigationActive;
     }
 
@@ -5096,7 +5307,7 @@ export class AgriSceneManager {
       0,
       1,
     );
-    this.waterTableMesh.visible = !isNft && isCutawayOrMoisture && perchedFrac > 0.06;
+    this.waterTableMesh.visible = !isSoilless && isCutawayOrMoisture && perchedFrac > 0.06;
     if (this.waterTableMesh.visible) {
       this.waterTableMesh.position.y = bedrockTopY + 0.02 + perchedFrac * (hSub * 0.82);
       this.waterTableMat.uniforms.uOpacity.value = 0.28 + perchedFrac * 0.48;
@@ -5154,7 +5365,7 @@ export class AgriSceneManager {
       this.soilEcologyRig.macroporesMat.color.setHex(prefFlow > 0.25 ? 0x38bdf8 : 0x3b2c20);
       this.soilEcologyRig.macroporesMat.opacity = isCutawayOrMoisture ? 0.82 : 0.38;
 
-      const showSaltRings = !isNft && ecSaltFrac > 0.14;
+      const showSaltRings = !isSoilless && ecSaltFrac > 0.14;
       this.soilEcologyRig.saltCrustMesh.visible = showSaltRings;
       if (showSaltRings) {
         this.soilEcologyRig.saltCrustMat.opacity = THREE.MathUtils.clamp(ecSaltFrac * 0.85, 0.12, 0.78);
@@ -5167,22 +5378,23 @@ export class AgriSceneManager {
       this.bedWetUniforms.uSalinity.value = ecSaltFrac;
     }
     if (this.coolingPlumeRig) {
-      this.coolingPlumeRig.contactShadowsGroup.visible = !isNft && state.modelId !== 'open-furrow';
+      this.coolingPlumeRig.contactShadowsGroup.visible =
+        !isSoilless && state.modelId !== 'open-furrow';
     }
 
     // 3D Hydrological Flux Arrows (Transpiration ET, Soil Infiltration, Drain Outflow shown in cutaway/moisture views)
     if (this.fluxRig) {
       this.fluxRig.transpirationGroup.visible =
-        this.physics.etMmHr > 0.05 && (isCutawayOrMoisture || isNft);
+        this.physics.etMmHr > 0.05 && (isCutawayOrMoisture || isSoilless);
       this.fluxRig.transpirationMat.opacity = THREE.MathUtils.clamp(
         0.24 + this.physics.etMmHr * 0.75,
         0.2,
         0.82,
       );
       this.fluxRig.infiltrationGroup.visible =
-        !isNft && this.physics.irrigationActive && isCutawayOrMoisture;
+        !isSoilless && this.physics.irrigationActive && isCutawayOrMoisture;
       this.fluxRig.drainageGroup.visible =
-        !isNft && this.physics.drainageMmHr > 0.2 && isCutawayOrMoisture;
+        !isSoilless && this.physics.drainageMmHr > 0.2 && isCutawayOrMoisture;
       this.fluxRig.drainageMat.opacity = THREE.MathUtils.clamp(
         0.3 + this.physics.drainageMmHr * 0.42,
         0.25,
@@ -5192,7 +5404,7 @@ export class AgriSceneManager {
 
     // Subsurface capillary infiltration droplets & French drain discharge
     this.infiltrationGroup.visible =
-      !isNft && this.physics.irrigationActive && (topWet > 0.08 || isCutawayOrMoisture);
+      !isSoilless && this.physics.irrigationActive && (topWet > 0.08 || isCutawayOrMoisture);
     this.drainWaterMat.opacity =
       0.28 + THREE.MathUtils.clamp(this.physics.drainageMmHr / 2.2, 0, 0.62);
     this.drainWaterMat.emissiveIntensity =
@@ -5216,7 +5428,7 @@ export class AgriSceneManager {
     }
 
     // Subsurface deep percolation droplets appear when real drainage > 0.35 mm/hr
-    this.leachingGroup.visible = !isNft && this.physics.drainageMmHr > 0.35;
+    this.leachingGroup.visible = !isSoilless && this.physics.drainageMmHr > 0.35;
     this.leachingMat.opacity = THREE.MathUtils.clamp(
       (this.physics.drainageMmHr - 0.25) / 2.2,
       0.25,
@@ -5310,12 +5522,17 @@ export class AgriSceneManager {
     const flowerScale = flowerVis
       ? Math.sin(THREE.MathUtils.clamp((gp - 0.25) / 0.53, 0, 1) * Math.PI) * 1.15
       : 0;
+    const strawberryFlowerVis = gp >= 0.22 && gp <= 0.96;
+    const strawberryFlowerScale = strawberryFlowerVis
+      ? 0.65 + Math.sin(THREE.MathUtils.clamp((gp - 0.22) / 0.74, 0, 1) * Math.PI) * 0.5
+      : 0;
     const fruitVis = gp >= 0.42;
     const fruitScale = fruitVis ? THREE.MathUtils.clamp((gp - 0.42) / 0.45, 0.2, 1.1) : 0;
 
     if (this.pollinatorsGroup) {
-      this.pollinatorsGroup.visible =
-        flowerVis && isDay && state.modelId !== 'hydroponic-nft';
+      const hasBlooms = isStrawberry ? strawberryFlowerVis : flowerVis;
+      this.pollinatorsGroup.visible = hasBlooms && isDay && state.modelId !== 'hydroponic-nft';
+      this.pollinatorsGroup.position.y = isStrawberry ? 0.56 : 0;
     }
 
     // Dynamic 3D phenology morphing: non-uniform vertical stem elongation vs canopy spread
@@ -5323,17 +5540,25 @@ export class AgriSceneManager {
     const widthMorph = 0.32 + Math.pow(gp, 0.72) * 0.78;
     for (let i = 0; i < this.animatedPlants.length; i++) {
       const p = this.animatedPlants[i];
-      p.foliageGroup.scale.set(
-        widthMorph * p.baseScale,
-        heightMorph * p.baseScale,
-        widthMorph * p.baseScale,
-      );
+      if (p.cropKind === 'strawberry') {
+        const sbW = 0.46 + Math.pow(gp, 0.68) * 0.64;
+        const sbH = 0.42 + Math.pow(gp, 0.76) * 0.66;
+        p.foliageGroup.scale.set(sbW * p.baseScale, sbH * p.baseScale, sbW * p.baseScale);
+      } else {
+        p.foliageGroup.scale.set(
+          widthMorph * p.baseScale,
+          heightMorph * p.baseScale,
+          widthMorph * p.baseScale,
+        );
+      }
       if (p.trellisTwine) {
         p.trellisTwine.visible = showPolyhouse && p.cropKind === 'tomato';
       }
       if (p.flowersGroup) {
-        p.flowersGroup.visible = flowerVis;
-        p.flowersGroup.scale.setScalar(Math.max(0.01, flowerScale));
+        const fVis = p.cropKind === 'strawberry' ? strawberryFlowerVis : flowerVis;
+        const fSc = p.cropKind === 'strawberry' ? strawberryFlowerScale : flowerScale;
+        p.flowersGroup.visible = fVis;
+        p.flowersGroup.scale.setScalar(Math.max(0.01, fSc));
       }
       if (p.fruitsGroup) {
         p.fruitsGroup.visible = fruitVis;
@@ -5343,6 +5568,7 @@ export class AgriSceneManager {
 
     if (this.selectedSensorId) {
       const found = this.sensors.find((s) => s.id === this.selectedSensorId);
+      const extTarget = this.precisionSensorsRig?.getSensorTarget(this.selectedSensorId) ?? null;
       if (found && state.showSensors) {
         this.sensorSelectRing.visible = true;
         this.sensorSelectRing.position.set(
@@ -5350,7 +5576,15 @@ export class AgriSceneManager {
           found.group.position.y + 0.04,
           found.group.position.z,
         );
-        this.callbacks.onSensorSelect?.(this.computeSensorReading(found));
+        this.callbacks.onSensorSelect?.(this.computeSensorReadingById(found.id));
+      } else if (extTarget && state.showSensors) {
+        this.sensorSelectRing.visible = true;
+        this.sensorSelectRing.position.set(
+          extTarget.worldPos.x,
+          Math.max(0.05, extTarget.worldPos.y - 0.12),
+          extTarget.worldPos.z,
+        );
+        this.callbacks.onSensorSelect?.(this.computeSensorReadingById(extTarget.id));
       } else {
         this.selectedSensorId = null;
         this.sensorSelectRing.visible = false;
@@ -5361,12 +5595,7 @@ export class AgriSceneManager {
     }
 
     if (this.selectedPlantId) {
-      const activeKind =
-        state.modelId === 'hydroponic-nft'
-          ? 'lettuce'
-          : state.modelId === 'open-furrow'
-            ? 'pepper'
-            : 'tomato';
+      const activeKind = this.getActiveCropKind();
       const plant = this.animatedPlants.find(
         (p) => p.id === this.selectedPlantId && p.cropKind === activeKind,
       );
@@ -5388,9 +5617,16 @@ export class AgriSceneManager {
     }
   }
 
-  private computeSensorReading(sensor: SensorItem): SensorNodeTelemetry {
-    const all = computeProbeReadings(this.physics, this.simState);
-    return all.find((p) => p.id === sensor.id) ?? all[0];
+  private getActiveCropKind(): 'tomato' | 'strawberry' | 'lettuce' | 'pepper' {
+    if (this.simState.modelId === 'strawberry-cocopeat') return 'strawberry';
+    if (this.simState.modelId === 'hydroponic-nft') return 'lettuce';
+    if (this.simState.modelId === 'open-furrow') return 'pepper';
+    return 'tomato';
+  }
+
+  private computeSensorReadingById(sensorId: string): SensorNodeTelemetry {
+    const all = computeAllSensorReadings(this.physics, this.simState);
+    return all.find((p) => p.id === sensorId) ?? all[0];
   }
 
   private computePlantReading(plant: PlantItem): PlantTelemetry {
@@ -5409,16 +5645,20 @@ export class AgriSceneManager {
   private getTerrainFloorY(x: number, z: number): number {
     // Follow exact continuous concrete ramp, paved road, and FPO warehouse floor elevation when on those zones
     const onPolyRamp = Math.abs(x) <= 1.38 && z > 4.95 && z <= 9.05;
-    const onFpoZone = x >= -27.4 && x <= -15.6 && z >= 14.7 && z <= 24.45;
+    const onFpoZone =
+      x >= WH_WORLD_X - WH_W / 2 - 1.5 &&
+      x <= WH_WORLD_X + WH_W / 2 + 1.5 &&
+      z >= WH_WORLD_Z - WH_D / 2 - 1.0 &&
+      z <= WH_RAMP_FOOT_WORLD_Z + 0.4;
     if (onPolyRamp || onFpoZone) {
       return getFarmActorGroundY(x, z);
     }
 
     const r = Math.hypot(x, z);
     const outerLift =
-      r > 39.5
-        ? Math.min(2.6, Math.pow((r - 39.5) / 14.0, 1.35) * 1.95) +
-          Math.sin(x * 0.32) * Math.cos(-z * 0.28) * 0.3
+      r > 54.0
+        ? Math.min(3.2, Math.pow((r - 54.0) / 14.0, 1.35) * 2.15) +
+          Math.sin(x * 0.28) * Math.cos(-z * 0.25) * 0.34
         : 0;
     const valleyY = -1.24 + outerLift;
 
@@ -5439,9 +5679,9 @@ export class AgriSceneManager {
   private getOrbitMinCameraY(x: number, z: number): number {
     const r = Math.hypot(x, z);
     const outerLift =
-      r > 34.0
-        ? Math.min(2.6, Math.pow((r - 34.0) / 14.0, 1.35) * 1.95) +
-          Math.sin(x * 0.32) * Math.cos(-z * 0.28) * 0.3
+      r > 50.0
+        ? Math.min(3.2, Math.pow((r - 50.0) / 14.0, 1.35) * 2.15) +
+          Math.sin(x * 0.28) * Math.cos(-z * 0.25) * 0.34
         : 0;
     const valleyY = -1.24 + outerLift;
 
@@ -5480,7 +5720,7 @@ export class AgriSceneManager {
     if (this.isWalkthrough) return;
 
     // Keep horizontal pan target comfortably within the enlarged farm valley & distant warehouse bounds
-    const maxPanRadius = 46.0;
+    const maxPanRadius = 62.0;
     const tRad = Math.hypot(this.controls.target.x, this.controls.target.z);
     if (tRad > maxPanRadius) {
       const scale = maxPanRadius / tRad;
@@ -5586,6 +5826,97 @@ export class AgriSceneManager {
     return this.celestialRig?.getShowArc() ?? false;
   }
 
+  public setFpoDoorMode(mode: FpoDoorMode) {
+    if (!this.warehouseRig) return;
+    this.warehouseRig.setDoorMode(mode);
+    this.emitFpoDoorSnapshot(true);
+  }
+
+  public toggleFpoDoor(doorId: FpoDoorId) {
+    if (!this.warehouseRig) return;
+    this.warehouseRig.toggleDoor(doorId);
+    this.emitFpoDoorSnapshot(true);
+  }
+
+  public getFpoDoorSnapshot(): FpoDoorSnapshot | null {
+    return this.warehouseRig ? this.warehouseRig.getDoorSnapshot() : null;
+  }
+
+  public tareFpoScale() {
+    this.warehouseRig?.tareScale();
+  }
+
+  public resetFpoScaleTare() {
+    this.warehouseRig?.resetTare();
+  }
+
+  public getFpoScaleTareKg(): number {
+    return this.warehouseRig?.getScaleTareKg() ?? 0;
+  }
+
+  private emitFpoDoorSnapshot(force = false) {
+    if (!this.warehouseRig || !this.callbacks.onFpoDoorChange) return;
+    const snap = this.warehouseRig.getDoorSnapshot();
+    const doorSig = (Object.keys(snap.doors) as FpoDoorId[])
+      .map((id) => {
+        const d = snap.doors[id];
+        return `${id}:${d.open ? 1 : 0}:${d.manualOverride}`;
+      })
+      .join(',');
+    const sig = `${snap.mode}|${doorSig}`;
+    if (!force && sig === this.lastFpoDoorSig) return;
+    this.lastFpoDoorSig = sig;
+    this.callbacks.onFpoDoorChange(snap);
+  }
+
+  public focusBoard(boardId: InteractiveBoardId) {
+    if (this.isWalkthrough) {
+      this.exitWalkthrough(false);
+    }
+    this.exitSkyTilt();
+    if (boardId === 'mcc-panel') {
+      this.camTargetLook.set(POLY_W + 0.52, 1.05, -0.45);
+      this.camTargetPos.set(POLY_W + 2.55, 1.32, 0.35);
+      this.camAnimating = true;
+      return;
+    }
+    if (boardId === 'climate-plc') {
+      this.camTargetLook.set(POLY_W - 0.24, 1.15, POLY_D - 0.56);
+      this.camTargetPos.set(POLY_W - 1.95, 1.35, POLY_D - 1.35);
+      this.camAnimating = true;
+      return;
+    }
+    if (boardId === 'fpo-scada') {
+      this.camTargetLook.set(
+        WAREHOUSE_POS.x + 6.4,
+        WAREHOUSE_POS.y + 3.45,
+        WAREHOUSE_POS.z - WH_D / 2 + 0.24,
+      );
+      this.camTargetPos.set(
+        WAREHOUSE_POS.x + 6.2,
+        WAREHOUSE_POS.y + 3.05,
+        WAREHOUSE_POS.z - WH_D / 2 + 6.0,
+      );
+      this.camAnimating = true;
+      return;
+    }
+    if (boardId === 'fpo-scale') {
+      this.camTargetLook.set(WAREHOUSE_POS.x + 2.3, WAREHOUSE_POS.y + 1.25, WAREHOUSE_POS.z + 4.6);
+      this.camTargetPos.set(WAREHOUSE_POS.x + 4.9, WAREHOUSE_POS.y + 2.05, WAREHOUSE_POS.z + 7.4);
+      this.camAnimating = true;
+      return;
+    }
+    if (boardId === 'lorawan-gateway') {
+      const gwTarget = this.precisionSensorsRig?.getSensorTarget('GW-01') ?? null;
+      if (gwTarget) {
+        this.camTargetLook.copy(gwTarget.worldPos);
+        _sph.set(gwTarget.focusDist, Math.PI / 2 - gwTarget.focusPitch, gwTarget.focusYaw);
+        this.camTargetPos.setFromSpherical(_sph).add(this.camTargetLook);
+        this.camAnimating = true;
+      }
+    }
+  }
+
   public zoomIn() {
     if (this.isWalkthrough) {
       const nextX = this.camera.position.x - Math.sin(this.walkYaw) * 0.85;
@@ -5597,6 +5928,8 @@ export class AgriSceneManager {
         nextZ,
         this.simState.modelId === 'open-furrow',
         this.caretakerDoorMode === 'closed',
+        0.28,
+        this.warehouseRig?.getDoorOpenFractions(),
       );
       this.camera.position.x = res.x;
       this.camera.position.z = res.z;
@@ -5617,6 +5950,8 @@ export class AgriSceneManager {
         nextZ,
         this.simState.modelId === 'open-furrow',
         this.caretakerDoorMode === 'closed',
+        0.28,
+        this.warehouseRig?.getDoorOpenFractions(),
       );
       this.camera.position.x = res.x;
       this.camera.position.z = res.z;
@@ -5657,6 +5992,20 @@ export class AgriSceneManager {
       this.camAnimating = true;
       return;
     }
+    if (preset === 'warehouse-walk') {
+      this.exitSkyTilt();
+      this.isWalkthrough = true;
+      this.walkDragging = false;
+      this.controls.enabled = false;
+      // Start on the FPO ramp facing the Cold-Room Blast Door so auto-proximity opens it as you walk in
+      const eyeY = WAREHOUSE_POS.y + 0.28 + 1.45;
+      this.camTargetPos.set(WH_COLD_DOOR_WORLD_X, eyeY, WH_COLD_DOOR_WORLD_Z + 3.1);
+      this.walkYaw = 0.0;
+      this.walkPitch = -0.04;
+      this.camTargetLook.set(WH_COLD_DOOR_WORLD_X, eyeY - 0.12, WH_COLD_DOOR_WORLD_Z - 4.0);
+      this.camAnimating = true;
+      return;
+    }
 
     if (this.isWalkthrough) {
       this.exitWalkthrough(false);
@@ -5668,8 +6017,8 @@ export class AgriSceneManager {
       return;
     }
     if (preset === 'panorama') {
-      this.camTargetLook.set(-5.8, 0.3, 5.4);
-      this.camTargetPos.set(18.5, 12.2, 27.5);
+      this.camTargetLook.set(-10.5, 0.5, 9.8);
+      this.camTargetPos.set(22.5, 16.8, 37.5);
       this.camAnimating = true;
       return;
     }
@@ -5712,14 +6061,23 @@ export class AgriSceneManager {
       return;
     }
     if (preset === 'warehouse-inside') {
-      this.camTargetLook.set(WAREHOUSE_POS.x - 0.15, WAREHOUSE_POS.y + 1.85, WAREHOUSE_POS.z - 1.85);
-      this.camTargetPos.set(WAREHOUSE_POS.x + 1.45, WAREHOUSE_POS.y + 2.35, WAREHOUSE_POS.z + 2.85);
+      // Zone A Cold Chamber interior view down the 20m forklift aisle & 4-tier pallet racks
+      this.camTargetLook.set(WH_COLD_DOOR_WORLD_X, WAREHOUSE_POS.y + 1.95, WAREHOUSE_POS.z - 6.5);
+      this.camTargetPos.set(WH_COLD_DOOR_WORLD_X, WAREHOUSE_POS.y + 2.45, WH_COLD_DOOR_WORLD_Z - 2.2);
+      this.camAnimating = true;
+      return;
+    }
+    if (preset === 'warehouse-grading') {
+      // Zone B Grading & Dispatch Hall framing the 7.6m conveyor, giant live SCADA wall & weighbridge
+      this.camTargetLook.set(WAREHOUSE_POS.x + 6.0, WAREHOUSE_POS.y + 2.25, WAREHOUSE_POS.z - 6.5);
+      this.camTargetPos.set(WAREHOUSE_POS.x + 3.4, WAREHOUSE_POS.y + 2.55, WAREHOUSE_POS.z + 7.2);
       this.camAnimating = true;
       return;
     }
     if (preset === 'warehouse') {
-      this.camTargetLook.set(WAREHOUSE_POS.x + 0.4, WAREHOUSE_POS.y + 2.2, WAREHOUSE_POS.z + 0.8);
-      this.camTargetPos.set(WAREHOUSE_POS.x + 3.8, WAREHOUSE_POS.y + 5.6, WAREHOUSE_POS.z + 15.6);
+      // Wide exterior showcase of the Mega 26m x 20m Regional FPO Cold-Chain Complex
+      this.camTargetLook.set(WAREHOUSE_POS.x, WAREHOUSE_POS.y + 3.4, WAREHOUSE_POS.z + 1.0);
+      this.camTargetPos.set(WAREHOUSE_POS.x + 10.5, WAREHOUSE_POS.y + 11.2, WAREHOUSE_POS.z + 32.0);
       this.camAnimating = true;
       return;
     }
@@ -5774,18 +6132,28 @@ export class AgriSceneManager {
   }
 
   public selectSensorById(id: string) {
+    if (!this.simState.showSensors) return;
     const sensor = this.sensors.find((s) => s.id === id);
-    if (!sensor || !this.simState.showSensors) return;
+    const extTarget = this.precisionSensorsRig?.getSensorTarget(id) ?? null;
+    if (!sensor && !extTarget) return;
     this.clearSelectedPlant();
     this.callbacks.onPlantSelect?.(null);
     this.selectedSensorId = id;
     this.sensorSelectRing.visible = true;
-    this.sensorSelectRing.position.set(
-      sensor.group.position.x,
-      sensor.group.position.y + 0.04,
-      sensor.group.position.z,
-    );
-    this.callbacks.onSensorSelect?.(this.computeSensorReading(sensor));
+    if (sensor) {
+      this.sensorSelectRing.position.set(
+        sensor.group.position.x,
+        sensor.group.position.y + 0.04,
+        sensor.group.position.z,
+      );
+    } else if (extTarget) {
+      this.sensorSelectRing.position.set(
+        extTarget.worldPos.x,
+        Math.max(0.05, extTarget.worldPos.y - 0.12),
+        extTarget.worldPos.z,
+      );
+    }
+    this.callbacks.onSensorSelect?.(this.computeSensorReadingById(id));
   }
 
   public focusActiveSelection() {
@@ -5803,20 +6171,30 @@ export class AgriSceneManager {
         this.camAnimating = true;
         return;
       }
+      const extTarget = this.precisionSensorsRig?.getSensorTarget(this.selectedSensorId) ?? null;
+      if (extTarget) {
+        this.camTargetLook.copy(extTarget.worldPos);
+        _sph.set(extTarget.focusDist, Math.PI / 2 - extTarget.focusPitch, extTarget.focusYaw);
+        this.camTargetPos.setFromSpherical(_sph).add(this.camTargetLook);
+        this.camAnimating = true;
+        return;
+      }
     }
     if (this.selectedPlantId) {
-      const activeKind =
-        this.simState.modelId === 'hydroponic-nft'
-          ? 'lettuce'
-          : this.simState.modelId === 'open-furrow'
-            ? 'pepper'
-            : 'tomato';
+      const activeKind = this.getActiveCropKind();
       const p = this.animatedPlants.find(
         (item) => item.id === this.selectedPlantId && item.cropKind === activeKind,
       );
       if (p) {
-        const lookY = activeKind === 'lettuce' ? 0.12 : activeKind === 'pepper' ? 0.24 : 0.36;
-        const focusDist = activeKind === 'lettuce' ? 2.3 : 2.8;
+        const lookY =
+          activeKind === 'lettuce'
+            ? 0.12
+            : activeKind === 'strawberry'
+              ? 0.08
+              : activeKind === 'pepper'
+                ? 0.24
+                : 0.36;
+        const focusDist = activeKind === 'lettuce' || activeKind === 'strawberry' ? 2.15 : 2.8;
         const yaw = p.group.position.x >= 0 ? -0.56 : 0.56;
         this.camTargetLook.set(p.group.position.x, p.group.position.y + lookY, p.group.position.z);
         _sph.set(focusDist, Math.PI / 2 - 0.4, yaw);
@@ -5827,12 +6205,7 @@ export class AgriSceneManager {
   }
 
   public stepPlantSelection(dir: -1 | 1) {
-    const activeKind =
-      this.simState.modelId === 'hydroponic-nft'
-        ? 'lettuce'
-        : this.simState.modelId === 'open-furrow'
-          ? 'pepper'
-          : 'tomato';
+    const activeKind = this.getActiveCropKind();
     const pool = this.animatedPlants.filter((p) => p.cropKind === activeKind);
     if (pool.length === 0) return;
     const curIdx = this.selectedPlantId
@@ -5854,16 +6227,35 @@ export class AgriSceneManager {
   }
 
   private getActiveHitMeshes(): THREE.Mesh[] {
-    const activeKind =
-      this.simState.modelId === 'hydroponic-nft'
-        ? 'lettuce'
-        : this.simState.modelId === 'open-furrow'
-          ? 'pepper'
-          : 'tomato';
+    const activeKind = this.getActiveCropKind();
     const hits: THREE.Mesh[] = [];
+    // Always include Mega FPO interactive doors & live 3D telemetry boards
+    if (this.warehouseRig) {
+      for (let i = 0; i < this.warehouseRig.hitMeshes.length; i++) {
+        hits.push(this.warehouseRig.hitMeshes[i]);
+      }
+    }
+    if (this.hydraulicElectricalRig) {
+      for (let i = 0; i < this.hydraulicElectricalRig.hitMeshes.length; i++) {
+        hits.push(this.hydraulicElectricalRig.hitMeshes[i]);
+      }
+    }
+    if (this.polyhouseNextMicroRig && this.polyhouseGroup.visible) {
+      for (let i = 0; i < this.polyhouseNextMicroRig.hitMeshes.length; i++) {
+        hits.push(this.polyhouseNextMicroRig.hitMeshes[i]);
+      }
+    }
     if (this.simState.showSensors) {
       for (let i = 0; i < this.sensors.length; i++) {
         hits.push(this.sensors[i].hitMesh);
+      }
+      if (this.precisionSensorsRig) {
+        for (let i = 0; i < this.precisionSensorsRig.hitMeshes.length; i++) {
+          const hm = this.precisionSensorsRig.hitMeshes[i];
+          if (hm.parent?.visible !== false && hm.parent?.parent?.visible !== false) {
+            hits.push(hm);
+          }
+        }
       }
     }
     for (let i = 0; i < this.animatedPlants.length; i++) {
@@ -5876,6 +6268,7 @@ export class AgriSceneManager {
     if (
       this.simState.showSensors &&
       this.simState.modelId !== 'hydroponic-nft' &&
+      this.simState.modelId !== 'strawberry-cocopeat' &&
       isCutawayOrMoisture
     ) {
       hits.push(this.topsoilMesh, this.loamMesh, this.subsoilMesh);
@@ -5904,6 +6297,8 @@ export class AgriSceneManager {
       nextZ,
       this.simState.modelId === 'open-furrow',
       this.caretakerDoorMode === 'closed',
+      0.28,
+      this.warehouseRig?.getDoorOpenFractions(),
     );
     this.camera.position.x = res.x;
     this.camera.position.z = res.z;
@@ -5945,31 +6340,59 @@ export class AgriSceneManager {
     const hits = this.raycaster.intersectObjects(this.getActiveHitMeshes(), false);
 
     const hitObj = hits.length > 0 ? hits[0].object : null;
-    const nextSensor = hitObj
-      ? ((hitObj.userData.sensorId as string) ??
-          (hitObj.userData.horizonSensorId as string) ??
-          null)
+    const hitDoorId = hitObj ? ((hitObj.userData.fpoDoorId as FpoDoorId | undefined) ?? null) : null;
+    const hitBoardId = hitObj
+      ? ((hitObj.userData.boardId as InteractiveBoardId | undefined) ?? null)
       : null;
-    const nextPlant = hitObj && !nextSensor ? ((hitObj.userData.plantId as string) ?? null) : null;
+
+    let nextHint: string | null = null;
+    if (hitDoorId) {
+      const doorLabel = (hitObj?.userData.fpoDoorLabel as string | undefined) ?? 'FPO Door';
+      nextHint = `Click to toggle ${doorLabel}`;
+    } else if (hitBoardId) {
+      const boardLabel = (hitObj?.userData.boardLabel as string | undefined) ?? 'Live Board';
+      nextHint = `Click to open ${boardLabel}`;
+    }
+    if (nextHint !== this.hoveredHint) {
+      this.hoveredHint = nextHint;
+      this.callbacks.onHoverHint?.(nextHint);
+    }
+
+    const nextSensor =
+      hitObj && !hitDoorId && !hitBoardId
+        ? ((hitObj.userData.sensorId as string) ??
+            (hitObj.userData.horizonSensorId as string) ??
+            null)
+        : null;
+    const nextPlant =
+      hitObj && !hitDoorId && !hitBoardId && !nextSensor
+        ? ((hitObj.userData.plantId as string) ?? null)
+        : null;
+
+    const defaultCursor = this.isWalkthrough ? 'grab' : this.navMode === 'pan' ? 'move' : 'grab';
+    const isInteractiveHover = Boolean(hitDoorId || hitBoardId || nextSensor || nextPlant);
+    this.renderer.domElement.style.cursor = isInteractiveHover ? 'pointer' : defaultCursor;
+
     if (nextSensor !== this.hoveredSensorId || nextPlant !== this.hoveredPlantId) {
       this.hoveredSensorId = nextSensor;
       this.hoveredPlantId = nextPlant;
-      const defaultCursor = this.isWalkthrough ? 'grab' : this.navMode === 'pan' ? 'move' : 'grab';
-      this.renderer.domElement.style.cursor = nextSensor || nextPlant ? 'pointer' : defaultCursor;
 
       if (nextSensor) {
         const s = this.sensors.find((item) => item.id === nextSensor);
+        const extTarget = this.precisionSensorsRig?.getSensorTarget(nextSensor) ?? null;
         if (s) {
           this.hoverRing.visible = true;
           this.hoverRing.position.set(s.group.position.x, s.group.position.y + 0.045, s.group.position.z);
+        } else if (extTarget) {
+          this.hoverRing.visible = true;
+          this.hoverRing.position.set(
+            extTarget.worldPos.x,
+            Math.max(0.05, extTarget.worldPos.y - 0.12),
+            extTarget.worldPos.z,
+          );
         }
       } else if (nextPlant) {
-        const activeKind =
-          this.simState.modelId === 'hydroponic-nft'
-            ? 'lettuce'
-            : this.simState.modelId === 'open-furrow'
-              ? 'pepper'
-              : 'tomato';
+        const activeKind = this.getActiveCropKind();
         const p = this.animatedPlants.find((item) => item.id === nextPlant && item.cropKind === activeKind);
         if (p) {
           this.hoverRing.visible = true;
@@ -5985,6 +6408,10 @@ export class AgriSceneManager {
     this.walkDragging = false;
     this.hoveredSensorId = null;
     this.hoveredPlantId = null;
+    if (this.hoveredHint !== null) {
+      this.hoveredHint = null;
+      this.callbacks.onHoverHint?.(null);
+    }
     this.hoverRing.visible = false;
     this.renderer.domElement.style.cursor = this.isWalkthrough
       ? 'grab'
@@ -6008,23 +6435,47 @@ export class AgriSceneManager {
 
     if (hits.length > 0) {
       const hitObj = hits[0].object;
+
+      // 1. Direct click on any of the 5 Mega FPO doors toggles it immediately
+      const fpoDoorId = hitObj.userData.fpoDoorId as FpoDoorId | undefined;
+      if (fpoDoorId) {
+        this.toggleFpoDoor(fpoDoorId);
+        return;
+      }
+
+      // 2. Direct click on any live 3D telemetry board opens the Live Board Control Popup
+      const boardId = hitObj.userData.boardId as InteractiveBoardId | undefined;
+      if (boardId) {
+        this.callbacks.onBoardSelect?.(boardId);
+        return;
+      }
+
       const sensorId =
         (hitObj.userData.sensorId as string | undefined) ??
         (hitObj.userData.horizonSensorId as string | undefined);
       if (sensorId) {
         const sensor = this.sensors.find((s) => s.id === sensorId);
-        if (sensor) {
+        const extTarget = this.precisionSensorsRig?.getSensorTarget(sensorId) ?? null;
+        if (sensor || extTarget) {
           this.clearSelectedPlant();
           this.callbacks.onPlantSelect?.(null);
           this.selectedSensorId = this.selectedSensorId === sensorId ? null : sensorId;
           if (this.selectedSensorId) {
             this.sensorSelectRing.visible = true;
-            this.sensorSelectRing.position.set(
-              sensor.group.position.x,
-              sensor.group.position.y + 0.04,
-              sensor.group.position.z,
-            );
-            this.callbacks.onSensorSelect?.(this.computeSensorReading(sensor));
+            if (sensor) {
+              this.sensorSelectRing.position.set(
+                sensor.group.position.x,
+                sensor.group.position.y + 0.04,
+                sensor.group.position.z,
+              );
+            } else if (extTarget) {
+              this.sensorSelectRing.position.set(
+                extTarget.worldPos.x,
+                Math.max(0.05, extTarget.worldPos.y - 0.12),
+                extTarget.worldPos.z,
+              );
+            }
+            this.callbacks.onSensorSelect?.(this.computeSensorReadingById(sensorId));
           } else {
             this.sensorSelectRing.visible = false;
             this.callbacks.onSensorSelect?.(null);
@@ -6035,12 +6486,7 @@ export class AgriSceneManager {
 
       const plantId = hitObj.userData.plantId as string | undefined;
       if (plantId) {
-        const activeKind =
-          this.simState.modelId === 'hydroponic-nft'
-            ? 'lettuce'
-            : this.simState.modelId === 'open-furrow'
-              ? 'pepper'
-              : 'tomato';
+        const activeKind = this.getActiveCropKind();
         const plant = this.animatedPlants.find(
           (p) => p.id === plantId && p.cropKind === activeKind,
         );
@@ -6162,6 +6608,8 @@ export class AgriSceneManager {
           this.camera.position.z + dz,
           this.simState.modelId === 'open-furrow',
           this.caretakerDoorMode === 'closed',
+          0.28,
+          this.warehouseRig?.getDoorOpenFractions(),
         );
         this.camera.position.x = resolved.x;
         this.camera.position.z = resolved.z;
@@ -6267,7 +6715,18 @@ export class AgriSceneManager {
         : this.simState.modelId === 'open-furrow'
           ? 0.074
           : 0.082;
-    const showDrops = this.physics.irrigationActive;
+    const showDrops =
+      this.physics.irrigationActive && this.simState.modelId !== 'strawberry-cocopeat';
+    if (this.strawberryRig && this.simState.modelId === 'strawberry-cocopeat') {
+      this.strawberryRig.update(
+        this.physics.growthProgress,
+        this.physics.irrigationActive,
+        elapsed,
+        this.simState.showRoots,
+        this.physics.rootOxygenPct,
+        this.physics.healthState,
+      );
+    }
     for (let i = 0; i < this.droplets.length; i++) {
       const item = this.droplets[i];
       item.mesh.visible = showDrops;
@@ -6510,13 +6969,8 @@ export class AgriSceneManager {
         }
       }
 
-      if (this.padWaterGroup.visible) {
-        for (let i = 0; i < this.padWaterDrops.length; i++) {
-          const pdDrop = this.padWaterDrops[i];
-          const pt = (elapsed * 1.15 + pdDrop.phase) % 1;
-          pdDrop.mesh.position.y = 1.12 - pt * 0.88;
-          pdDrop.mesh.scale.y = 0.7 + Math.sin(pt * Math.PI) * 0.55;
-        }
+      if (this.padWaterGroup.visible && this.padWetFilmMat) {
+        this.padWetFilmMat.uniforms.uTime.value = elapsed;
       }
 
       if (this.foggerGroup.visible) {
@@ -6572,9 +7026,11 @@ export class AgriSceneManager {
       if (this.fluxRig.transpirationGroup.visible) {
         const etSpeed = 0.35 + Math.min(1.2, this.physics.etMmHr * 1.4);
         const canopyTop =
-          this.simState.modelId === 'hydroponic-nft'
-            ? 0.46
-            : 0.42 + this.physics.growthProgress * 0.38;
+          this.simState.modelId === 'strawberry-cocopeat'
+            ? 1.16
+            : this.simState.modelId === 'hydroponic-nft'
+              ? 0.46
+              : 0.42 + this.physics.growthProgress * 0.38;
         for (let i = 0; i < this.fluxRig.transpirationArrows.length; i++) {
           const a = this.fluxRig.transpirationArrows[i];
           const at = (elapsed * etSpeed + a.phase) % 1;
@@ -6781,7 +7237,9 @@ export class AgriSceneManager {
         irrigationActive: this.physics.irrigationActive,
         soilDepthM: Math.max(0.55, this.currentSoilTotalDepth),
         isOpenFurrow: this.simState.modelId === 'open-furrow',
-        isNft: this.simState.modelId === 'hydroponic-nft',
+        isNft:
+          this.simState.modelId === 'hydroponic-nft' ||
+          this.simState.modelId === 'strawberry-cocopeat',
         isPlaying: this.simState.isPlaying,
         options: this.scientificOverlays,
         metrics: adv,
@@ -6790,7 +7248,7 @@ export class AgriSceneManager {
 
     // External Plant Photosynthesis & Day-Night Cycle 3D Visualization (Hero Study Tree + 12 Shelterbelt Trees)
     const extPhoto = computeExternalPhotosynthesis(this.physics, this.simState);
-    const showPhotoSys = this.scientificOverlays.showPhotosynthesisSystem !== false;
+    const showPhotoSys = Boolean(this.scientificOverlays.showPhotosynthesisSystem);
     if (this.treePhotoUniforms) {
       this.treePhotoUniforms.uPhotoActivity.value = extPhoto.chlorophyllActivity;
       this.treePhotoUniforms.uRespirationGlow.value = extPhoto.respirationGlow;
@@ -6820,6 +7278,7 @@ export class AgriSceneManager {
         cropGrowthFrac: THREE.MathUtils.clamp(this.physics.growthProgress, 0.12, 1.0),
         isPlaying: this.simState.isPlaying,
         isOpenField: !this.polyhouseGroup.visible,
+        modelId: this.simState.modelId,
       });
     }
     if (this.farmYardMicroRig) {
@@ -6905,7 +7364,9 @@ export class AgriSceneManager {
         fansActive: this.physics.climate.fansActive,
         hafActive: this.physics.climate.hafActive,
         isOpenFurrow: this.simState.modelId === 'open-furrow',
-        isNft: this.simState.modelId === 'hydroponic-nft',
+        isNft:
+          this.simState.modelId === 'hydroponic-nft' ||
+          this.simState.modelId === 'strawberry-cocopeat',
         isDay: this.lastIsDay,
         isPlaying: this.simState.isPlaying,
         showPolyhouse: this.polyhouseGroup.visible,
@@ -6978,23 +7439,16 @@ export class AgriSceneManager {
       }
 
       if (this.warehouseRig) {
-        let doorTriggerPos: THREE.Vector3 = _vec3A;
-        if (this.isWalkthrough) {
-          const dCaretaker = Math.hypot(_vec3A.x - WH_COLD_DOOR_WORLD_X, _vec3A.z - WH_COLD_DOOR_WORLD_Z);
-          const dCam = Math.hypot(
-            this.camera.position.x - WH_COLD_DOOR_WORLD_X,
-            this.camera.position.z - WH_COLD_DOOR_WORLD_Z,
-          );
-          if (dCam < dCaretaker) doorTriggerPos = this.camera.position;
-        }
         this.warehouseRig.update(
           delta,
           elapsed,
           this.warehouseState,
           this.lastIsDay,
           this.simState.isPlaying,
-          doorTriggerPos,
+          _vec3A,
+          this.isWalkthrough ? this.camera.position : null,
         );
+        this.emitFpoDoorSnapshot();
       }
     } else {
       if (this.polyhouseDoorsRig) {
@@ -7014,8 +7468,43 @@ export class AgriSceneManager {
           this.warehouseState,
           this.lastIsDay,
           this.simState.isPlaying,
+          null,
           this.isWalkthrough ? this.camera.position : null,
         );
+        this.emitFpoDoorSnapshot();
+      }
+    }
+
+    // 1-Second live soil/substrate OLED clock refresh even between physics ticks
+    if (this.simState.showSensors) {
+      const wallSec = Math.floor(Date.now() / 1000);
+      if (wallSec !== this.lastSoilOledSec) {
+        this.lastSoilOledSec = wallSec;
+        const probeReadings = computeProbeReadings(this.physics, this.simState);
+        for (let idx = 0; idx < this.sensors.length; idx++) {
+          const s = this.sensors[idx];
+          const reading = probeReadings[idx];
+          if (reading) {
+            s.oled.update(
+              s.id,
+              s.depthCm,
+              reading.moisturePct,
+              reading.ecDsM,
+              reading.tempC,
+              this.selectedSensorId === s.id,
+              {
+                matricKpa: reading.matricKpa,
+                rootOxygenPct: this.physics.rootOxygenPct,
+                status: reading.status,
+                optMinPct: reading.optimalMinPct,
+                optMaxPct: reading.optimalMaxPct,
+                sparkline: reading.sparkline,
+                batteryPct: reading.batteryPct,
+                isDay: this.lastIsDay,
+              },
+            );
+          }
+        }
       }
     }
 
@@ -7026,14 +7515,6 @@ export class AgriSceneManager {
       if (this.caretakerRig) {
         this.caretakerRig.getWorldPosition(_vec3A);
         activeActorPos = _vec3A;
-        if (this.isWalkthrough) {
-          const dCareWh = Math.hypot(_vec3A.x - WH_COLD_DOOR_WORLD_X, _vec3A.z - WH_COLD_DOOR_WORLD_Z);
-          const dCamWh = Math.hypot(
-            this.camera.position.x - WH_COLD_DOOR_WORLD_X,
-            this.camera.position.z - WH_COLD_DOOR_WORLD_Z,
-          );
-          if (dCamWh < dCareWh) activeActorPos = this.camera.position;
-        }
       } else if (this.isWalkthrough) {
         activeActorPos = this.camera.position;
       }
@@ -7049,6 +7530,7 @@ export class AgriSceneManager {
           fanPower: clim.fansActive ? 1.0 : 0.0,
           isPlaying: this.simState.isPlaying,
           isOpenField: !this.polyhouseGroup.visible,
+          modelId: this.simState.modelId,
           actorPos: activeActorPos,
         });
       }
@@ -7058,12 +7540,15 @@ export class AgriSceneManager {
         for (let i = 0; i < this.warehouseState.batches.length; i++) {
           totalStoredKg += this.warehouseState.batches[i].weightKg;
         }
+        const coldOpenFrac = this.warehouseRig?.getDoorOpenFractions()['cold-blast'] ?? 0;
         this.roadFpoMicroRig.update(delta, elapsed, {
           isDay: this.lastIsDay,
           isRaining: (clim.rainMmHr ?? 0) > 0.2,
           isPlaying: this.simState.isPlaying,
           storedKg: totalStoredKg,
           actorPos: activeActorPos,
+          walkCamPos: this.isWalkthrough ? this.camera.position : null,
+          coldDoorOpenFrac: coldOpenFrac,
         });
       }
 
@@ -7105,6 +7590,7 @@ export class AgriSceneManager {
         this.hydraulicElectricalRig.update(delta, elapsed, {
           isPlaying: this.simState.isPlaying,
           isOpenField: !this.polyhouseGroup.visible,
+          isStrawberry: this.simState.modelId === 'strawberry-cocopeat',
           irrigationActive: this.physics.irrigationActive,
           transferPumpActive: Boolean(this.physics.transferPumpActive),
           boosterInterlockTripped: Boolean(this.physics.boosterInterlockTripped),
@@ -7114,6 +7600,49 @@ export class AgriSceneManager {
           cisternLevelPct: this.physics.cisternLevelPct,
           solarKw: this.physics.solarKw,
           powerDrawKw: this.physics.powerDrawKw,
+        });
+      }
+      if (this.precisionSensorsRig) {
+        this.precisionSensorsRig.update(delta, elapsed, {
+          isPlaying: this.simState.isPlaying,
+          isDay: this.lastIsDay,
+          isOpenField: !this.polyhouseGroup.visible,
+          showSensors: this.simState.showSensors,
+          isCutaway: this.simState.mode === 'soil' || this.simState.mode === 'moisture',
+          isSoilless:
+            this.simState.modelId === 'strawberry-cocopeat' ||
+            this.simState.modelId === 'hydroponic-nft',
+          selectedSensorId: this.selectedSensorId,
+          hoveredSensorId: this.hoveredSensorId,
+          humidityPct: clim.rhPct,
+          rainMmHr: clim.rainMmHr ?? 0,
+          matricKpa: this.physics.matricKpa,
+          allReadings: computeAllSensorReadings(this.physics, this.simState),
+        });
+      }
+      if (this.polyhouseNextMicroRig) {
+        const curtainOpenFrac = clim.ventOpen ? 0.72 : clim.fansActive ? 0.35 : 0.08;
+        this.polyhouseNextMicroRig.update(delta, elapsed, {
+          modelId: this.simState.modelId,
+          isOpenField: !this.polyhouseGroup.visible,
+          isDay: this.lastIsDay,
+          isPlaying: this.simState.isPlaying,
+          irrigationActive: this.physics.irrigationActive,
+          flowRateLpm: this.simState.flow * 2.4,
+          tempC: clim.tempC,
+          rhPct: clim.rhPct,
+          vpdKpa: clim.vpdKpa,
+          ecDsM: this.physics.ecDsM,
+          rootPh: this.physics.rootPh,
+          fansActive: clim.fansActive,
+          foggerActive: clim.foggerActive,
+          ventOpen: clim.ventOpen,
+          growLightActive: clim.growLightActive,
+          co2DosingActive: clim.co2DosingActive,
+          curtainOpenFrac,
+          growthProgress: this.physics.growthProgress,
+          batchCount: this.warehouseState.batches.length,
+          pestPressure: THREE.MathUtils.clamp(pestLive.overallRiskPct / 100, 0, 1),
         });
       }
     }

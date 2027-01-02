@@ -31,12 +31,14 @@ export interface HydraulicAndElectricalParams {
 
 export interface HydraulicAndElectricalRig {
   group: THREE.Group;
+  hitMeshes: THREE.Mesh[];
   update: (
     delta: number,
     elapsed: number,
     ctx: {
       isPlaying: boolean;
       isOpenField: boolean;
+      isStrawberry?: boolean;
       irrigationActive: boolean;
       transferPumpActive: boolean;
       boosterInterlockTripped: boolean;
@@ -314,14 +316,71 @@ export function buildHydraulicAndElectricalSystem(
   discCan2.position.set(0, 0.42, 0.14);
   const discCap2 = new THREE.Mesh(discCapGeo, redValveMat);
   discCap2.position.set(0, 0.65, 0.14);
-  // Twin Inlet/Outlet Differential Pressure Gauges atop the filter head
-  const gaugeDialGeo = new THREE.CylinderGeometry(0.036, 0.036, 0.02, 12);
+  // Twin Inlet/Outlet Differential Pressure Gauges atop the filter head with calibrated 0-6 bar faces & moving needles
+  const gaugeDialGeo = new THREE.CylinderGeometry(0.038, 0.038, 0.022, 16);
   gaugeDialGeo.rotateZ(Math.PI / 2);
-  const gIn = new THREE.Mesh(gaugeDialGeo, whiteMat);
-  gIn.position.set(-0.08, 0.72, 0.14);
-  const gOut = new THREE.Mesh(gaugeDialGeo, whiteMat);
-  gOut.position.set(-0.08, 0.72, -0.14);
-  filterGroup.add(discCan1, discCap1, discCan2, discCap2, gIn, gOut);
+  const dialCanvas = document.createElement('canvas');
+  dialCanvas.width = 128;
+  dialCanvas.height = 128;
+  const dctx = dialCanvas.getContext('2d')!;
+  dctx.fillStyle = '#f8fafc';
+  dctx.beginPath();
+  dctx.arc(64, 64, 60, 0, Math.PI * 2);
+  dctx.fill();
+  dctx.strokeStyle = '#1e293b';
+  dctx.lineWidth = 4;
+  dctx.stroke();
+  // Green nominal pressure arc (1.5 - 3.5 bar) & red high-pressure arc
+  dctx.strokeStyle = '#10b981';
+  dctx.lineWidth = 7;
+  dctx.beginPath();
+  dctx.arc(64, 64, 46, Math.PI * 0.95, Math.PI * 1.55);
+  dctx.stroke();
+  dctx.strokeStyle = '#ef4444';
+  dctx.beginPath();
+  dctx.arc(64, 64, 46, Math.PI * 1.72, Math.PI * 2.15);
+  dctx.stroke();
+  // Radial graduation ticks
+  dctx.strokeStyle = '#0f172a';
+  dctx.lineWidth = 2.5;
+  for (let t = 0; t <= 12; t++) {
+    const ang = Math.PI * 0.75 + (t / 12) * Math.PI * 1.5;
+    const r0 = t % 2 === 0 ? 38 : 44;
+    dctx.beginPath();
+    dctx.moveTo(64 + Math.cos(ang) * r0, 64 + Math.sin(ang) * r0);
+    dctx.lineTo(64 + Math.cos(ang) * 53, 64 + Math.sin(ang) * 53);
+    dctx.stroke();
+  }
+  dctx.fillStyle = '#334155';
+  dctx.font = 'bold 16px monospace';
+  dctx.textAlign = 'center';
+  dctx.fillText('BAR', 64, 96);
+  const dialTex = new THREE.CanvasTexture(dialCanvas);
+  dialTex.colorSpace = THREE.SRGBColorSpace;
+  dialTex.anisotropy = anisotropy;
+  const dialFaceGeo = new THREE.CircleGeometry(0.034, 18);
+  const dialFaceMat = new THREE.MeshStandardMaterial({ map: dialTex, roughness: 0.25 });
+  const needleGeo = new THREE.BoxGeometry(0.004, 0.028, 0.003);
+  needleGeo.translate(0, 0.011, 0);
+
+  const buildFilterGauge = (zOff: number) => {
+    const gWrap = new THREE.Group();
+    gWrap.position.set(-0.08, 0.73, zOff);
+    const body = new THREE.Mesh(gaugeDialGeo, brassMat);
+    const face = new THREE.Mesh(dialFaceGeo, dialFaceMat);
+    face.rotation.y = -Math.PI / 2;
+    face.position.x = -0.012;
+    const needlePivot = new THREE.Group();
+    needlePivot.position.set(-0.014, 0, 0);
+    const needle = new THREE.Mesh(needleGeo, redValveMat);
+    needle.rotation.y = -Math.PI / 2;
+    needlePivot.add(needle);
+    gWrap.add(body, face, needlePivot);
+    return { gWrap, needlePivot };
+  };
+  const gaugeIn = buildFilterGauge(0.14);
+  const gaugeOut = buildFilterGauge(-0.14);
+  filterGroup.add(discCan1, discCap1, discCan2, discCap2, gaugeIn.gWrap, gaugeOut.gWrap);
   polyOnlyGroup.add(filterGroup);
 
   // 2C. High-Point Air-Release Valve (ARV) perched atop the Rear-Door Pipe Bridge (0, 2.02, -3.86)
@@ -346,6 +405,7 @@ export function buildHydraulicAndElectricalSystem(
   polyOnlyGroup.add(flowMeter, solValve, solLed);
 
   // 2E. 6 Front End-Line Lateral Flush Valves (one at the front end of every raised-bed drip lateral)
+  const floorFlushGroup = new THREE.Group();
   const flushBodyGeo = new THREE.CylinderGeometry(0.02, 0.02, 0.07, 8);
   flushBodyGeo.rotateX(Math.PI / 2);
   const flushKnobGeo = new THREE.BoxGeometry(0.055, 0.014, 0.016);
@@ -354,8 +414,9 @@ export function buildHydraulicAndElectricalSystem(
     fb.position.set(bx, 0.19, 3.54);
     const fk = new THREE.Mesh(flushKnobGeo, tealFilterMat);
     fk.position.set(bx, 0.22, 3.56);
-    polyOnlyGroup.add(fb, fk);
+    floorFlushGroup.add(fb, fk);
   }
+  polyOnlyGroup.add(floorFlushGroup);
 
   // =========================================================================
   // 3. WEATHERPROOF ELECTRICAL MOTOR CONTROL CENTER (MCC) & UTILITY GRID METER
@@ -392,7 +453,11 @@ export function buildHydraulicAndElectricalSystem(
   const mccTex = new THREE.CanvasTexture(mccCanvas);
   mccTex.colorSpace = THREE.SRGBColorSpace;
   mccTex.anisotropy = anisotropy;
+  const hitMeshes: THREE.Mesh[] = [];
   let lastMccKey = '';
+  let lastMccSec = -1;
+  const mccLoadRing: number[] = [];
+  const mccSolarRing: number[] = [];
 
   const drawMccScreen = (
     solarKw: number,
@@ -403,10 +468,26 @@ export function buildHydraulicAndElectricalSystem(
     m4Fog: boolean,
     l1Leds: boolean,
     interlock: boolean,
+    secTick: number,
   ) => {
-    const key = `${Math.round(solarKw * 10)}|${Math.round(loadKw * 10)}|${m1Booster ? 1 : 0}${m2Transfer ? 1 : 0}${m3Fans ? 1 : 0}${m4Fog ? 1 : 0}${l1Leds ? 1 : 0}${interlock ? 1 : 0}`;
+    const key = `${secTick}|${Math.round(solarKw * 10)}|${Math.round(loadKw * 10)}|${m1Booster ? 1 : 0}${m2Transfer ? 1 : 0}${m3Fans ? 1 : 0}${m4Fog ? 1 : 0}${l1Leds ? 1 : 0}${interlock ? 1 : 0}`;
     if (key === lastMccKey) return;
     lastMccKey = key;
+
+    const now = new Date();
+    const clockStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+    const vJitter = Math.sin(secTick * 0.9) * 0.4;
+    const liveVolts = 230.2 + vJitter;
+    const liveFreq = 50.0 + Math.cos(secTick * 0.6) * 0.03;
+    const liveLoad = Math.max(0.05, loadKw + Math.sin(secTick * 1.1) * 0.015);
+
+    if (secTick !== lastMccSec) {
+      lastMccSec = secTick;
+      mccLoadRing.push(liveLoad);
+      mccSolarRing.push(solarKw);
+      if (mccLoadRing.length > 16) mccLoadRing.shift();
+      if (mccSolarRing.length > 16) mccSolarRing.shift();
+    }
 
     mCtx.fillStyle = '#07131a';
     mCtx.fillRect(0, 0, 320, 384);
@@ -414,57 +495,91 @@ export function buildHydraulicAndElectricalSystem(
     mCtx.lineWidth = 6;
     mCtx.strokeRect(4, 4, 312, 376);
 
-    // Header
+    // Header + Live 1Hz Wall Clock
+    mCtx.fillStyle = '#0d222c';
+    mCtx.fillRect(8, 8, 304, 34);
     mCtx.fillStyle = '#5eead4';
-    mCtx.font = 'bold 20px monospace';
-    mCtx.fillText('MCC MOTOR STARTER PANEL', 18, 34);
+    mCtx.font = 'bold 16px monospace';
+    mCtx.textAlign = 'left';
+    mCtx.fillText('MCC PANEL · 1Hz', 16, 30);
+    mCtx.fillStyle = '#e2f9f5';
+    mCtx.textAlign = 'right';
+    mCtx.fillText(clockStr, 304, 30);
+    mCtx.textAlign = 'left';
 
-    // Active Power Source Pill (Solar PV Direct vs Solar+Grid Hybrid)
-    const solarDirect = solarKw >= loadKw;
+    // Active Power Source Bar (Solar PV Direct vs Solar+Grid Hybrid)
+    const solarDirect = solarKw >= liveLoad;
     mCtx.fillStyle = solarDirect ? '#065f46' : '#78350f';
-    mCtx.fillRect(18, 48, 284, 34);
+    mCtx.fillRect(16, 48, 288, 28);
     mCtx.fillStyle = solarDirect ? '#6ee7b7' : '#fde68a';
-    mCtx.font = 'bold 18px monospace';
-    mCtx.fillText(solarDirect ? '⚡ POWER: SOLAR PV DIRECT' : '⚡ POWER: SOLAR + GRID BUS', 26, 71);
+    mCtx.font = 'bold 15px monospace';
+    mCtx.fillText(solarDirect ? 'POWER: SOLAR PV DIRECT' : 'POWER: SOLAR + GRID BUS', 24, 67);
 
-    // Live 230V AC Current & Power Metrics
-    const amps = (loadKw * 1000) / 230;
+    // Live 230V AC Voltage, Frequency, Current & Power Metrics
+    const amps = (liveLoad * 1000) / liveVolts;
     mCtx.fillStyle = '#f8fafc';
-    mCtx.font = 'bold 28px monospace';
-    mCtx.fillText(`230V · ${amps.toFixed(1)} A`, 18, 122);
+    mCtx.font = 'bold 23px monospace';
+    mCtx.fillText(`${liveVolts.toFixed(1)}V · ${amps.toFixed(1)}A`, 16, 104);
+    mCtx.fillStyle = '#38bdf8';
+    mCtx.font = 'bold 14px monospace';
+    mCtx.textAlign = 'right';
+    mCtx.fillText(`${liveFreq.toFixed(2)}Hz`, 304, 102);
+    mCtx.textAlign = 'left';
     mCtx.fillStyle = '#94a3b8';
-    mCtx.font = 'bold 17px monospace';
-    mCtx.fillText(`PV ${solarKw.toFixed(2)}kW  |  LOAD ${loadKw.toFixed(2)}kW`, 18, 150);
+    mCtx.font = 'bold 15px monospace';
+    mCtx.fillText(`PV ${solarKw.toFixed(2)}kW  |  LOAD ${liveLoad.toFixed(2)}kW`, 16, 126);
 
     // Individual Motor Contactor Rows (ON/OFF)
     const rows: Array<[string, boolean, string]> = [
-      ['M1 BOOSTER PUMP', m1Booster, interlock ? 'DRY CUT' : m1Booster ? 'RUN 1.0A' : 'STANDBY'],
-      ['M2 POND REFILL', m2Transfer, m2Transfer ? 'FILL 1.5A' : 'FLOAT OK'],
-      ['M3 EXHAUST FANS', m3Fans, m3Fans ? 'RUN 3.3A' : 'OFF'],
-      ['M4 FOGGER MOTOR', m4Fog, m4Fog ? 'RUN 1.4A' : 'OFF'],
-      ['L1 GROW LED BUS', l1Leds, l1Leds ? 'ON  4.8A' : 'OFF'],
+      ['M1 BOOSTER', m1Booster, interlock ? 'DRY CUT' : m1Booster ? 'RUN 1.0A' : 'STANDBY'],
+      ['M2 REFILL', m2Transfer, m2Transfer ? 'FILL 1.5A' : 'FLOAT OK'],
+      ['M3 FANS', m3Fans, m3Fans ? 'RUN 3.3A' : 'OFF'],
+      ['M4 FOGGER', m4Fog, m4Fog ? 'RUN 1.4A' : 'OFF'],
+      ['L1 GROW LED', l1Leds, l1Leds ? 'ON  4.8A' : 'OFF'],
     ];
 
     rows.forEach(([name, on, st], idx) => {
-      const y = 186 + idx * 38;
+      const y = 156 + idx * 32;
       mCtx.fillStyle = on ? 'rgba(16, 185, 129, 0.18)' : 'rgba(30, 41, 59, 0.55)';
-      mCtx.fillRect(16, y - 22, 288, 30);
+      mCtx.fillRect(16, y - 19, 288, 26);
       mCtx.fillStyle = on ? '#34d399' : '#475569';
       mCtx.beginPath();
-      mCtx.arc(30, y - 7, 7, 0, Math.PI * 2);
+      mCtx.arc(28, y - 6, 5.5, 0, Math.PI * 2);
       mCtx.fill();
       mCtx.fillStyle = '#e2e8f0';
-      mCtx.font = 'bold 15px monospace';
-      mCtx.fillText(name, 46, y - 2);
+      mCtx.font = 'bold 14px monospace';
+      mCtx.fillText(name, 42, y - 1);
       mCtx.fillStyle = on ? '#6ee7b7' : interlock && idx === 0 ? '#fb7185' : '#64748b';
       mCtx.textAlign = 'right';
-      mCtx.fillText(st, 296, y - 2);
+      mCtx.fillText(st, 296, y - 1);
       mCtx.textAlign = 'left';
     });
 
+    // Live 16-second Rolling PV vs Load Bar Sparkline
+    const spX = 16;
+    const spY = 304;
+    const spW = 288;
+    const spH = 44;
+    mCtx.fillStyle = '#0c1b24';
+    mCtx.fillRect(spX, spY, spW, spH);
+    const maxKw = Math.max(2.0, ...mccLoadRing, ...mccSolarRing);
+    for (let i = 0; i < mccLoadRing.length; i++) {
+      const bx = spX + 4 + i * ((spW - 8) / 16);
+      const pvH = Math.max(2, (mccSolarRing[i] / maxKw) * (spH - 6));
+      const ldH = Math.max(2, (mccLoadRing[i] / maxKw) * (spH - 6));
+      mCtx.fillStyle = 'rgba(250, 204, 21, 0.45)';
+      mCtx.fillRect(bx, spY + spH - pvH - 2, 7, pvH);
+      mCtx.fillStyle = '#38bdf8';
+      mCtx.fillRect(bx + 7, spY + spH - ldH - 2, 7, ldH);
+    }
+
+    mCtx.fillStyle = '#5eead4';
+    mCtx.font = 'bold 13px monospace';
+    mCtx.fillText('CLICK PANEL TO CONTROL BREAKERS', 18, 369);
+
     mccTex.needsUpdate = true;
   };
-  drawMccScreen(1.4, 0.5, true, false, false, false, false, false);
+  drawMccScreen(1.4, 0.5, true, false, false, false, false, false, Math.floor(Date.now() / 1000));
 
   const mccScreenGeo = new THREE.PlaneGeometry(0.46, 0.56);
   const mccScreenMat = new THREE.MeshBasicMaterial({ map: mccTex });
@@ -472,6 +587,21 @@ export function buildHydraulicAndElectricalSystem(
   mccScreen.rotation.y = Math.PI / 2;
   mccScreen.position.set(0.145, 1.15, 0);
   mccGroup.add(mccScreen);
+
+  // Invisible raycast click proxy covering the MCC Panel cabinet & screen
+  const mccHitGeo = new THREE.BoxGeometry(0.42, 0.84, 0.7);
+  const mccHitMat = new THREE.MeshBasicMaterial({
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+  const mccHit = new THREE.Mesh(mccHitGeo, mccHitMat);
+  mccHit.position.set(0.06, 1.15, 0);
+  mccHit.userData.boardId = 'mcc-panel';
+  mccHit.userData.boardLabel = 'MCC Electrical Panel';
+  mccGroup.add(mccHit);
+  hitMeshes.push(mccHit);
+  disposables.push(mccHitGeo, mccHitMat);
 
   // Exterior Utility Grid Backup Feeder Meter Post right beside MCC panel (ensures 24/7 motor power!)
   const gridPost = new THREE.Mesh(stanPostGeo, darkMetalMat);
@@ -604,6 +734,10 @@ export function buildHydraulicAndElectricalSystem(
     discCanGeo,
     discCapGeo,
     gaugeDialGeo,
+    dialTex,
+    dialFaceGeo,
+    dialFaceMat,
+    needleGeo,
     arvGeo,
     arvCapGeo,
     flowMeterGeo,
@@ -642,6 +776,7 @@ export function buildHydraulicAndElectricalSystem(
     if (ctx.isPlaying) animClock += dt;
 
     polyOnlyGroup.visible = !ctx.isOpenField;
+    floorFlushGroup.visible = !ctx.isOpenField && !ctx.isStrawberry;
 
     // 1. Float-switch ball smoothly rides cistern water surface
     const levelFrac = THREE.MathUtils.clamp(ctx.cisternLevelPct / 100, 0.08, 1.0);
@@ -687,7 +822,24 @@ export function buildHydraulicAndElectricalSystem(
       mainPipeCurve.getPoint(u, s.position);
     }
 
-    // 4. Live MCC Motor Starter LCD + Active Current Flow Pulses along each energized motor conduit!
+    // Smoothly sweep twin differential pressure gauge needles (inlet ~2.45 bar, outlet ~2.12 bar when M1 runs)
+    const targetInAngle = m1On ? -0.35 + Math.sin(elapsed * 9.5) * 0.04 : 2.15;
+    const targetOutAngle = m1On ? -0.05 + Math.sin(elapsed * 8.2 + 1.1) * 0.03 : 2.15;
+    gaugeIn.needlePivot.rotation.x = THREE.MathUtils.damp(
+      gaugeIn.needlePivot.rotation.x,
+      targetInAngle,
+      5.5,
+      dt,
+    );
+    gaugeOut.needlePivot.rotation.x = THREE.MathUtils.damp(
+      gaugeOut.needlePivot.rotation.x,
+      targetOutAngle,
+      5.5,
+      dt,
+    );
+
+    // 4. Live 1-Second MCC Motor Starter LCD + Active Current Flow Pulses along each energized motor conduit!
+    const wallSec = Math.floor(Date.now() / 1000);
     drawMccScreen(
       ctx.solarKw,
       ctx.powerDrawKw,
@@ -697,6 +849,7 @@ export function buildHydraulicAndElectricalSystem(
       ctx.foggerActive,
       ctx.growLightActive,
       ctx.boosterInterlockTripped,
+      wallSec,
     );
 
     animatePulses(circuitSolar, ctx.solarKw > 0.05, 0.72);
@@ -706,5 +859,5 @@ export function buildHydraulicAndElectricalSystem(
     animatePulses(circuitClimate, ctx.fansActive || ctx.foggerActive, 0.75);
   };
 
-  return { group, update };
+  return { group, hitMeshes, update };
 }

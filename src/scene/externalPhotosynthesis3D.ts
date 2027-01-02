@@ -1147,7 +1147,7 @@ export function buildExternalPhotosynthesisSystem(params: {
       : 0;
     vaporMesh.visible = transpDrive > 0.07;
     if (vaporMesh.visible) {
-      vaporMat.opacity = 0.08 + transpDrive * 0.28;
+      vaporMat.opacity = 0.045 + transpDrive * 0.14;
       for (let i = 0; i < vaporSeeds.length; i++) {
         const s = vaporSeeds[i];
         const node = allPlantNodes[s.nodeIdx];
@@ -1161,7 +1161,7 @@ export function buildExternalPhotosynthesisSystem(params: {
           node.z + Math.sin(s.angle) * s.rad * node.scale + driftZ,
         );
         _dummy.rotation.set(0, s.angle + t * 0.25, p * 0.8);
-        const sc = (0.55 + p * 1.35) * Math.sin(p * Math.PI) * (node.isHero ? 1.35 : 0.95);
+        const sc = (0.45 + p * 1.05) * Math.sin(p * Math.PI) * (node.isHero ? 1.15 : 0.72);
         _dummy.scale.setScalar(Math.max(0.01, sc));
         _dummy.updateMatrix();
         vaporMesh.setMatrixAt(i, _dummy.matrix);
@@ -1169,15 +1169,15 @@ export function buildExternalPhotosynthesisSystem(params: {
       vaporMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // 7. Soft chlorophyll / nocturnal respiration canopy halos
+    // 7. Subtle soft canopy glow on Hero Specimen only (no giant glass bubbles on yard shelterbelt trees)
     auraMat.color.setHex(snapshot.isDay ? 0x34d399 : 0x7c3aed);
-    auraMat.opacity = snapshot.isDay ? 0.04 + photoAct * 0.11 : 0.04 + respAct * 0.08;
-    const auraPulse = 1 + Math.sin(t * 2.4) * 0.06;
+    auraMat.opacity = snapshot.isDay ? 0.02 + photoAct * 0.055 : 0.02 + respAct * 0.045;
+    const auraPulse = 1 + Math.sin(t * 2.1) * 0.04;
     for (let n = 0; n < allPlantNodes.length; n++) {
       const node = allPlantNodes[n];
       _dummy.position.set(node.x, node.baseY + 1.85 * node.scale, node.z);
       _dummy.rotation.set(0, 0, 0);
-      _dummy.scale.setScalar(node.scale * (node.isHero ? 1.15 : 0.92) * auraPulse);
+      _dummy.scale.setScalar(node.isHero ? node.scale * 1.02 * auraPulse : 0.0001);
       _dummy.updateMatrix();
       auraMesh.setMatrixAt(n, _dummy.matrix);
     }

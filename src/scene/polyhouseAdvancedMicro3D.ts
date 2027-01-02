@@ -39,6 +39,7 @@ export interface PolyhouseAdvancedMicroRig {
       fanPower: number;
       isPlaying: boolean;
       isOpenField: boolean;
+      modelId?: 'polyhouse-drip' | 'strawberry-cocopeat' | 'hydroponic-nft' | 'open-furrow';
       actorPos?: THREE.Vector3 | null;
     },
   ) => void;
@@ -282,17 +283,78 @@ export function buildPolyhouseAdvancedMicro(
   nozzleMesh.instanceMatrix.needsUpdate = true;
   enclosureOnly.add(nozzleMesh);
 
-  // Instanced soft billowing fogger mist puffs drifting downward from each brass nozzle
-  const fogPuffGeo = new THREE.SphereGeometry(0.11, 8, 6);
-  const fogPuffMat = new THREE.MeshBasicMaterial({
-    color: 0xe0f7fa,
+  // Silky GLSL Volumetric Vapour Cones drifting smoothly downward from active brass fogger nozzles
+  const fogPuffGeo = new THREE.ConeGeometry(0.46, 1.38, 14, 1, true);
+  fogPuffGeo.translate(0, -0.69, 0);
+  const fogPuffMat = new THREE.ShaderMaterial({
     transparent: true,
-    opacity: 0.22,
     depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: 0.0 },
+      uColor: { value: new THREE.Color(0xdcf5f7) },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vNormalW;
+      varying vec3 vWorldPos;
+      void main() {
+        vUv = uv;
+        vNormalW = normalize(mat3(modelMatrix) * normal);
+        vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vNormalW;
+      varying vec3 vWorldPos;
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform vec3 uColor;
+
+      float vHash(vec2 p) {
+        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+      }
+      float vNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        float a = vHash(i);
+        float b = vHash(i + vec2(1.0, 0.0));
+        float c = vHash(i + vec2(0.0, 1.0));
+        float d = vHash(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+      }
+      float vFbm(vec2 p) {
+        float v = 0.0;
+        v += 0.55 * vNoise(p);
+        v += 0.30 * vNoise(p * 2.1 + vec2(1.7, -2.3));
+        v += 0.15 * vNoise(p * 4.3 - vec2(3.1, 1.4));
+        return v;
+      }
+
+      void main() {
+        // vUv.y = 1 near brass nozzle apex, 0 at bottom dispersion skirt
+        float topFade = smoothstep(1.0, 0.78, vUv.y);
+        float botFade = smoothstep(0.0, 0.45, vUv.y);
+        vec3 viewDir = normalize(cameraPosition - vWorldPos);
+        float edgeSoft = pow(abs(dot(normalize(vNormalW), viewDir)), 1.35);
+
+        vec2 flowUv = vec2(vUv.x * 4.0 + sin(vUv.y * 3.0 - uTime * 0.6) * 0.25, vUv.y * 3.2 + uTime * 0.75);
+        float wisp = smoothstep(0.28, 0.86, vFbm(flowUv));
+        float alpha = topFade * botFade * edgeSoft * (0.28 + wisp * 0.72) * uOpacity;
+        if (alpha < 0.004) discard;
+        gl_FragColor = vec4(uColor, alpha);
+      }
+    `,
   });
-  const fogPuffCount = nozzleCoords.length * 4;
+  const fogPuffCount = nozzleCoords.length;
   const fogPuffMesh = new THREE.InstancedMesh(fogPuffGeo, fogPuffMat, fogPuffCount);
   fogPuffMesh.frustumCulled = false;
+  fogPuffMesh.renderOrder = 6;
   enclosureOnly.add(fogPuffMesh);
 
   // =========================================================================
@@ -760,6 +822,20 @@ export function buildPolyhouseAdvancedMicro(
 
     enclosureOnly.visible = !ctx.isOpenField;
 
+    const modelId = ctx.modelId ?? 'polyhouse-drip';
+    const isStrawberry = modelId === 'strawberry-cocopeat';
+    const isNft = modelId === 'hydroponic-nft';
+    const isSoilless = isStrawberry || isNft;
+
+    // Hide all soil-bed & subsurface cutaway elements when growing soilless (Strawberry Coir / NFT Lettuce)
+    stapleMesh.visible = !isSoilless;
+    collarMesh.visible = !isSoilless;
+    mycoLines.visible = !isSoilless;
+    drainPipe.visible = !isSoilless;
+    ribMesh.visible = !isSoilless;
+    bobbinMesh.visible = !ctx.isOpenField && modelId === 'polyhouse-drip';
+    hiveGroup.visible = !ctx.isOpenField && !isNft;
+
     // 1. Footbath splash ripples when Ramesh / user crosses biosecurity threshold
     if (ctx.actorPos && !ctx.isOpenField) {
       const dFb = Math.hypot(ctx.actorPos.x, ctx.actorPos.z - fbZ);
@@ -782,30 +858,22 @@ export function buildPolyhouseAdvancedMicro(
       for (let i = 0; i < fbRipples.length; i++) fbRipples[i].visible = false;
     }
 
-    // 2. Overhead High-Pressure Fogger Misting Plumes
-    const showMist = !ctx.isOpenField && (ctx.foggerActive || ctx.tempC > 30.5 || ctx.vpdKpa > 1.35);
+    // 2. Overhead High-Pressure Silky Shader Fogger Plumes (strictly when foggers are active)
+    const showMist = !ctx.isOpenField && ctx.foggerActive;
     fogPuffMesh.visible = showMist;
     if (showMist) {
-      const intensity = ctx.foggerActive ? 1.0 : 0.65;
-      fogPuffMat.opacity = 0.16 + intensity * 0.14;
-      let idx = 0;
+      fogPuffMat.uniforms.uTime.value = t;
+      fogPuffMat.uniforms.uOpacity.value = 0.22;
       for (let n = 0; n < nozzleCoords.length; n++) {
         const [nx, nz] = nozzleCoords[n];
-        for (let k = 0; k < 4; k++) {
-          const p = (t * 0.85 + n * 0.17 + k * 0.25) % 1;
-          const spread = 0.04 + p * 0.38;
-          const ang = n * 2.1 + k * 1.57 + t * 0.9;
-          _dummy.position.set(
-            nx + Math.cos(ang) * spread * 0.45,
-            foggerY - 0.08 - p * 1.15,
-            nz + Math.sin(ang) * spread * 0.45,
-          );
-          _dummy.rotation.set(0, ang, 0);
-          const sc = (0.35 + p * 1.65) * (1 - p * 0.25);
-          _dummy.scale.set(sc, sc * 0.72, sc);
-          _dummy.updateMatrix();
-          fogPuffMesh.setMatrixAt(idx++, _dummy.matrix);
-        }
+        const swayX = Math.sin(t * 0.75 + n * 1.1) * 0.05;
+        const swayZ = Math.cos(t * 0.62 + n * 1.7) * 0.05;
+        _dummy.position.set(nx, foggerY - 0.045, nz);
+        _dummy.rotation.set(swayZ, t * 0.14 + n * 0.8, swayX);
+        const pulse = 0.92 + Math.sin(t * 1.4 + n * 0.9) * 0.1;
+        _dummy.scale.set(pulse, 1.0, pulse);
+        _dummy.updateMatrix();
+        fogPuffMesh.setMatrixAt(n, _dummy.matrix);
       }
       fogPuffMesh.instanceMatrix.needsUpdate = true;
     }
@@ -829,16 +897,20 @@ export function buildPolyhouseAdvancedMicro(
       sc.crankPivot.rotation.z = curtainOpenFrac * Math.PI * 4.0;
     }
 
-    // 5. Subsurface Wetting-Front Plume Expansion during Active Drip Irrigation
+    // 5. Subsurface Wetting-Front Plume Expansion during Active Drip Irrigation (soil models only)
     const targetWet = ctx.irrigating ? 1.0 : 0.46;
     wetPlumeScale = THREE.MathUtils.damp(wetPlumeScale, targetWet, 1.8, dt);
     wetBulbMat.opacity = ctx.irrigating ? 0.24 + Math.sin(elapsed * 3.2) * 0.05 : 0.1;
     for (let i = 0; i < wetBulbs.length; i++) {
-      wetBulbs[i].scale.set(0.85 + wetPlumeScale * 0.45, 0.9 + wetPlumeScale * 0.72, 0.14);
+      wetBulbs[i].visible = !isSoilless;
+      if (!isSoilless) {
+        wetBulbs[i].scale.set(0.85 + wetPlumeScale * 0.45, 0.9 + wetPlumeScale * 0.72, 0.14);
+      }
     }
 
-    // 6. Daytime Foraging Bumblebees buzzing between flower clusters
-    const beesActive = ctx.isDay;
+    // 6. Daytime Foraging Bumblebees buzzing between flower clusters (Tomato & Strawberry blossoms only)
+    const beesActive = ctx.isDay && !isNft;
+    const beeBaseY = isStrawberry ? 1.14 : 0.88;
     for (let i = 0; i < bees.length; i++) {
       const b = bees[i];
       b.grp.visible = beesActive;
@@ -847,7 +919,7 @@ export function buildPolyhouseAdvancedMicro(
       const nextA = a + 0.08;
       const x = b.bedX + Math.sin(a * 1.4) * 0.38;
       const z = b.baseZ + Math.cos(a * 0.9) * 0.58;
-      const y = 0.88 + Math.sin(a * 2.6 + b.phase) * 0.22;
+      const y = beeBaseY + Math.sin(a * 2.6 + b.phase) * 0.16;
       const nx = b.bedX + Math.sin(nextA * 1.4) * 0.38;
       const nz = b.baseZ + Math.cos(nextA * 0.9) * 0.58;
       b.grp.position.set(x, y, z);
@@ -857,8 +929,8 @@ export function buildPolyhouseAdvancedMicro(
       b.wR.rotation.z = -buzz;
     }
 
-    // 8. Subsurface Tile-Drain Outfall Leachate Drops
-    const draining = ctx.drainageMmHr > 0.08 || ctx.irrigating;
+    // 8. Subsurface Tile-Drain Outfall Leachate Drops (soil models only)
+    const draining = !isSoilless && (ctx.drainageMmHr > 0.08 || ctx.irrigating);
     const outfallX = polyW * 0.86 + 0.06;
     for (let i = 0; i < leachateDrops.length; i++) {
       const d = leachateDrops[i];

@@ -26,6 +26,7 @@ export interface PolyhouseMicroDetailsRig {
       cropGrowthFrac: number; // 0.15..1.0
       isPlaying: boolean;
       isOpenField: boolean;
+      modelId?: 'polyhouse-drip' | 'strawberry-cocopeat' | 'hydroponic-nft' | 'open-furrow';
     },
   ) => void;
 }
@@ -695,11 +696,13 @@ export function buildPolyhouseMicroDetails(params: {
     side: THREE.DoubleSide,
     depthWrite: false,
   });
+  const rulerMeshes: THREE.Mesh[] = [];
   [-slabW * 0.5 + 0.16, slabW * 0.5 - 0.16].forEach((rx) => {
     const rm = new THREE.Mesh(rulerGeo, rulerMat);
     rm.position.set(rx, -0.61, slabD * 0.5 + 0.032);
     rm.renderOrder = 8;
     group.add(rm);
+    rulerMeshes.push(rm);
   });
 
   // =========================================================================
@@ -806,22 +809,39 @@ export function buildPolyhouseMicroDetails(params: {
     if (isPlaying) animClock += delta;
     const t = animClock;
 
+    const modelId = ctx.modelId ?? 'polyhouse-drip';
+    const isStrawberry = modelId === 'strawberry-cocopeat';
+    const isNft = modelId === 'hydroponic-nft';
+    const isSoilless = isStrawberry || isNft;
+
     polyOnlyGroup.visible = !isOpenField;
 
-    // 1. Sync vine trellis clips & morning guttation dew beads to live crop height & humidity
-    const plantHeight = 0.26 + cropGrowthFrac * 1.08;
-    for (let i = 0; i < plantPositions.length; i++) {
-      const pp = plantPositions[i];
-      for (let c = 0; c < 2; c++) {
-        const clipY = 0.16 + plantHeight * (c === 0 ? 0.36 : 0.72);
-        _dummy.position.set(pp.x, clipY, pp.z);
-        _dummy.rotation.set(0, c * 1.5 + i * 0.4, 0);
-        _dummy.scale.setScalar(cropGrowthFrac > 0.22 ? 1.0 : 0.01);
-        _dummy.updateMatrix();
-        trellisClipsMesh.setMatrixAt(i * 2 + c, _dummy.matrix);
-      }
+    // Hide soil-bed mulch scatter, floor spaghetti dripper hardware, and subsurface depth rulers in soilless modes
+    mulchMesh.visible = !isSoilless;
+    spagMesh.visible = !isSoilless;
+    stakeMesh.visible = !isSoilless;
+    wetRingMesh.visible = !isSoilless;
+    for (let i = 0; i < rulerMeshes.length; i++) {
+      rulerMeshes[i].visible = !isSoilless;
     }
-    trellisClipsMesh.instanceMatrix.needsUpdate = true;
+
+    // 1. Sync vine trellis clips (tomato-only) & morning guttation dew beads to live crop height & humidity
+    const plantHeight = 0.26 + cropGrowthFrac * 1.08;
+    trellisClipsMesh.visible = !isOpenField && modelId === 'polyhouse-drip';
+    if (trellisClipsMesh.visible) {
+      for (let i = 0; i < plantPositions.length; i++) {
+        const pp = plantPositions[i];
+        for (let c = 0; c < 2; c++) {
+          const clipY = 0.16 + plantHeight * (c === 0 ? 0.36 : 0.72);
+          _dummy.position.set(pp.x, clipY, pp.z);
+          _dummy.rotation.set(0, c * 1.5 + i * 0.4, 0);
+          _dummy.scale.setScalar(cropGrowthFrac > 0.22 ? 1.0 : 0.01);
+          _dummy.updateMatrix();
+          trellisClipsMesh.setMatrixAt(i * 2 + c, _dummy.matrix);
+        }
+      }
+      trellisClipsMesh.instanceMatrix.needsUpdate = true;
+    }
 
     // Morning/high-RH guttation dew visibility (strongest when RH > 66% or VPD < 0.85 kPa)
     const dewFactor = THREE.MathUtils.clamp((rhPct - 56) / 34 + (0.95 - vpdKpa) * 0.45, 0, 1);
@@ -831,8 +851,14 @@ export function buildPolyhouseMicroDetails(params: {
       for (let i = 0; i < dewSeeds.length; i++) {
         const ds = dewSeeds[i];
         const pp = plantPositions[ds.plantIdx];
-        const r = ds.rad * (0.55 + cropGrowthFrac * 0.65);
-        const y = 0.15 + plantHeight * ds.hFrac;
+        const r =
+          (isStrawberry ? ds.rad * 0.62 : isNft ? ds.rad * 0.55 : ds.rad) *
+          (0.55 + cropGrowthFrac * 0.65);
+        const y = isStrawberry
+          ? 0.99 + ds.hFrac * 0.2
+          : isNft
+            ? 0.19 + ds.hFrac * 0.16
+            : 0.15 + plantHeight * ds.hFrac;
         const bob = Math.sin(elapsed * 2.2 + i) * 0.005;
         _dummy.position.set(pp.x + Math.cos(ds.angle) * r, y + bob, pp.z + Math.sin(ds.angle) * r);
         _dummy.rotation.set(0, 0, 0);
@@ -843,10 +869,10 @@ export function buildPolyhouseMicroDetails(params: {
       dewMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // 2. Drip-emitter wet rings & falling droplets during active irrigation
+    // 2. Drip-emitter wet rings & falling droplets during active irrigation (floor beds only)
     wetRingMat.opacity = irrigating ? 0.62 : 0.22;
-    dripDropsMesh.visible = irrigating;
-    if (irrigating) {
+    dripDropsMesh.visible = !isSoilless && irrigating;
+    if (dripDropsMesh.visible) {
       for (let i = 0; i < plantPositions.length; i++) {
         const pp = plantPositions[i];
         const flip = pp.x < 0 ? 1 : -1;

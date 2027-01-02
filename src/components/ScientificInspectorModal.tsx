@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AdvancedAgronomyMetrics } from '../simulation/advancedAgronomy';
 import { LiveWeatherSnapshot, REAL_WORLD_STATIONS } from '../simulation/realWorldWeather';
-import { SOIL_PROFILES } from '../simulation/soilPhysics';
+import { getEffectiveSubstrateProfile } from '../simulation/soilPhysics';
 import { PhysicsSnapshot, SimulationState } from '../types/classroom';
 
 type InspectorTab = 'fvcb' | 'fao56' | 'soil' | 'energy';
@@ -44,7 +44,7 @@ export function ScientificInspectorModal({
   if (!open) return null;
 
   const clim = physics.climate;
-  const profile = SOIL_PROFILES[simState.soilType];
+  const profile = getEffectiveSubstrateProfile(simState.soilType, simState.modelId);
   const activeStation =
     REAL_WORLD_STATIONS.find((s) => s.id === simState.stationId) ?? REAL_WORLD_STATIONS[0];
   const lat = simState.useLiveWeather && liveWeather ? liveWeather.latitude : (simState.latitude ?? activeStation.latitude);

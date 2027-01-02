@@ -2,8 +2,13 @@ import * as THREE from 'three';
 import {
   FARM_ROAD_CONTROL_POINTS,
   ROAD_VALLEY_Y,
+  WH_BAY2_LOCAL_X,
+  WH_COLD_DOOR_LOCAL_X,
   WH_COLD_DOOR_WORLD_X,
   WH_COLD_DOOR_WORLD_Z,
+  WH_D,
+  WH_FLOOR_Y,
+  WH_RAMP_FOOT_WORLD_Z,
 } from './farmRoadPath';
 import { WAREHOUSE_POS } from './packhouseWarehouse3D';
 
@@ -29,6 +34,8 @@ export interface RoadAndFpoMicroRig {
       isPlaying: boolean;
       storedKg: number;
       actorPos?: THREE.Vector3 | null;
+      walkCamPos?: THREE.Vector3 | null;
+      coldDoorOpenFrac?: number;
     },
   ) => void;
 }
@@ -156,7 +163,7 @@ export function buildRoadAndFpoMicroDetails(params: {
     roughness: 0.18,
     metalness: 0.2,
   });
-  const studCount = 24;
+  const studCount = 32;
   const studBaseMesh = new THREE.InstancedMesh(studBaseGeo, steelMat, studCount);
   const studLensMesh = new THREE.InstancedMesh(studLensGeo, studLensMat, studCount);
   for (let i = 0; i < studCount; i++) {
@@ -199,7 +206,11 @@ export function buildRoadAndFpoMicroDetails(params: {
     zebraMesh.setMatrixAt(zIdx++, _dummy.matrix);
   }
   for (let i = 0; i < 7; i++) {
-    _dummy.position.set(WH_COLD_DOOR_WORLD_X - 1.38 + i * 0.46, ROAD_VALLEY_Y + 0.022, 24.55);
+    _dummy.position.set(
+      WH_COLD_DOOR_WORLD_X - 1.38 + i * 0.46,
+      ROAD_VALLEY_Y + 0.022,
+      WH_RAMP_FOOT_WORLD_Z + 0.45,
+    );
     _dummy.rotation.set(0, 0, 0);
     _dummy.scale.set(1, 1, 1);
     _dummy.updateMatrix();
@@ -217,7 +228,7 @@ export function buildRoadAndFpoMicroDetails(params: {
   pole.castShadow = true;
   const fpoBladeTex = createSignBladeTexture(
     '← FPO COLD STORAGE',
-    '40m · HARVEST INTAKE BAY',
+    '68m · 650 MT COMPLEX',
     '#0f766e',
     '#f8fafc',
     anisotropy,
@@ -370,13 +381,10 @@ export function buildRoadAndFpoMicroDetails(params: {
     polygonOffsetFactor: -3,
   });
   const puddleCoords: Array<[number, number, number]> = [
-    [-0.95, 10.6, 0.85],
-    [-4.8, 12.6, 1.1],
-    [-9.2, 16.0, 0.95],
-    [-12.6, 21.8, 1.15],
-    [-15.2, 28.4, 1.0],
-    [-20.6, 28.6, 1.05],
-    [-23.2, 25.4, 0.9],
+    ...[0.06, 0.2, 0.34, 0.48, 0.62, 0.76, 0.9].map((u, idx): [number, number, number] => {
+      const pt = roadCurve.getPoint(u);
+      return [pt.x + (idx % 2 === 0 ? 0.35 : -0.35), pt.z, 0.9 + (idx % 3) * 0.14];
+    }),
     [4.4, 6.2, 1.2],
     [-5.8, 6.4, 0.95],
     [7.2, 6.8, 1.1],
@@ -417,8 +425,6 @@ export function buildRoadAndFpoMicroDetails(params: {
   // =========================================================================
   const whGroup = new THREE.Group();
   whGroup.position.copy(WAREHOUSE_POS);
-  const WH_D = 7.2;
-  const WH_FLOOR_Y = 0.28;
   const WH_FRONT_Z = WH_D / 2;
 
   // --- #12: Cold-Room Door Amber Flashing Safety Strobe & Rolling Cold Vapor Spill ---
@@ -431,9 +437,9 @@ export function buildRoadAndFpoMicroDetails(params: {
     roughness: 0.2,
   });
   const strobeBase = new THREE.Mesh(strobeBaseGeo, darkMetalMat);
-  strobeBase.position.set(-2.4, WH_FLOOR_Y + 3.16, WH_FRONT_Z + 0.18);
+  strobeBase.position.set(WH_COLD_DOOR_LOCAL_X, WH_FLOOR_Y + 3.36, WH_FRONT_Z + 0.18);
   const strobeDome = new THREE.Mesh(strobeDomeGeo, strobeDomeMat);
-  strobeDome.position.set(-2.4, WH_FLOOR_Y + 3.21, WH_FRONT_Z + 0.18);
+  strobeDome.position.set(WH_COLD_DOOR_LOCAL_X, WH_FLOOR_Y + 3.41, WH_FRONT_Z + 0.18);
   const strobeHaloGeo = new THREE.SphereGeometry(0.24, 10, 8);
   const strobeHaloMat = new THREE.MeshBasicMaterial({
     color: 0xfbbf24,
@@ -443,7 +449,7 @@ export function buildRoadAndFpoMicroDetails(params: {
     depthWrite: false,
   });
   const strobeHalo = new THREE.Mesh(strobeHaloGeo, strobeHaloMat);
-  strobeHalo.position.set(-2.4, WH_FLOOR_Y + 3.22, WH_FRONT_Z + 0.2);
+  strobeHalo.position.set(WH_COLD_DOOR_LOCAL_X, WH_FLOOR_Y + 3.42, WH_FRONT_Z + 0.2);
   whGroup.add(strobeBase, strobeDome, strobeHalo);
 
   // Rolling cold condensation vapor puffs spilling out across the concrete threshold when door opens
@@ -460,9 +466,9 @@ export function buildRoadAndFpoMicroDetails(params: {
   whGroup.add(vaporMesh);
 
   // --- #13: Parting Translucent Icy-Blue PVC Thermal Strip Curtains inside Cold-Room Door ---
-  const stripCount = 9;
-  const stripW = 0.26;
-  const stripH = 2.74;
+  const stripCount = 10;
+  const stripW = 0.27;
+  const stripH = 2.94;
   const stripGeo = new THREE.PlaneGeometry(stripW, stripH);
   stripGeo.translate(0, -stripH * 0.5, 0); // Pivot cleanly from top lintel header
   const stripMat = new THREE.MeshPhysicalMaterial({
@@ -474,16 +480,16 @@ export function buildRoadAndFpoMicroDetails(params: {
     side: THREE.DoubleSide,
     depthWrite: false,
   });
-  const stripHeaderGeo = new THREE.BoxGeometry(2.22, 0.07, 0.08);
+  const stripHeaderGeo = new THREE.BoxGeometry(2.86, 0.07, 0.08);
   const stripHeader = new THREE.Mesh(stripHeaderGeo, steelMat);
-  stripHeader.position.set(-2.4, WH_FLOOR_Y + 2.86, WH_FRONT_Z - 0.14);
+  stripHeader.position.set(WH_COLD_DOOR_LOCAL_X, WH_FLOOR_Y + 3.24, WH_FRONT_Z - 0.14);
   whGroup.add(stripHeader);
 
   const pvcStrips: Array<{ mesh: THREE.Mesh; worldX: number; basePhase: number }> = [];
   for (let i = 0; i < stripCount; i++) {
-    const localX = -3.36 + (i / (stripCount - 1)) * 1.92;
+    const localX = WH_COLD_DOOR_LOCAL_X - 1.28 + (i / (stripCount - 1)) * 2.56;
     const strip = new THREE.Mesh(stripGeo, stripMat);
-    strip.position.set(localX, WH_FLOOR_Y + 2.84, WH_FRONT_Z - 0.14);
+    strip.position.set(localX, WH_FLOOR_Y + 3.22, WH_FRONT_Z - 0.14);
     whGroup.add(strip);
     pvcStrips.push({
       mesh: strip,
@@ -493,9 +499,9 @@ export function buildRoadAndFpoMicroDetails(params: {
   }
 
   // --- #14: Digital Intake Floor Weighbridge Scale & FPO Crate Grading Desk ---
-  // Positioned neatly inside cold-room intake zone at local (-0.95, FLOOR_Y, 2.15) — clear of Ramesh's aisle (-2.4)
+  // Positioned neatly inside cold-room front-right intake zone — clear of racks and central aisle
   const scaleGroup = new THREE.Group();
-  scaleGroup.position.set(-0.92, WH_FLOOR_Y, 2.18);
+  scaleGroup.position.set(-2.5, WH_FLOOR_Y, 7.8);
   const scalePlatGeo = new THREE.BoxGeometry(0.86, 0.065, 0.86);
   const scalePlat = new THREE.Mesh(scalePlatGeo, steelMat);
   scalePlat.position.y = 0.035;
@@ -549,7 +555,7 @@ export function buildRoadAndFpoMicroDetails(params: {
   const deskTopGeo = new THREE.BoxGeometry(0.68, 0.04, 0.48);
   const deskLegGeo = new THREE.CylinderGeometry(0.018, 0.018, 0.92, 6);
   const deskGroup = new THREE.Group();
-  deskGroup.position.set(-0.92, WH_FLOOR_Y, 1.24);
+  deskGroup.position.set(-2.5, WH_FLOOR_Y, 6.45);
   const deskTop = new THREE.Mesh(deskTopGeo, steelMat);
   deskTop.position.y = 0.92;
   for (const [lx, lz] of [
@@ -575,14 +581,15 @@ export function buildRoadAndFpoMicroDetails(params: {
 
   // --- #15: Docked Reefer Truck Marker LEDs, Inflatable Dock Cushion & Cooling Exhaust Shimmer ---
   // 15A. Compressed Black Inflatable Rubber Dock-Shelter Cushion hugging Bay #2 <-> Reefer Truck Box
+  const truckZ = WH_FRONT_Z + 2.65;
   const cushionSideGeo = new THREE.BoxGeometry(0.24, 2.38, 0.32);
   const cushionTopGeo = new THREE.BoxGeometry(2.58, 0.26, 0.32);
   const cushionL = new THREE.Mesh(cushionSideGeo, rubberMat);
-  cushionL.position.set(3.25 - 1.15, WH_FLOOR_Y + 1.65, WH_FRONT_Z + 0.22);
+  cushionL.position.set(WH_BAY2_LOCAL_X - 1.15, WH_FLOOR_Y + 1.65, WH_FRONT_Z + 0.22);
   const cushionR = new THREE.Mesh(cushionSideGeo, rubberMat);
-  cushionR.position.set(3.25 + 1.15, WH_FLOOR_Y + 1.65, WH_FRONT_Z + 0.22);
+  cushionR.position.set(WH_BAY2_LOCAL_X + 1.15, WH_FLOOR_Y + 1.65, WH_FRONT_Z + 0.22);
   const cushionTop = new THREE.Mesh(cushionTopGeo, rubberMat);
-  cushionTop.position.set(3.25, WH_FLOOR_Y + 2.9, WH_FRONT_Z + 0.22);
+  cushionTop.position.set(WH_BAY2_LOCAL_X, WH_FLOOR_Y + 2.9, WH_FRONT_Z + 0.22);
   whGroup.add(cushionL, cushionR, cushionTop);
 
   // 15B. Glowing Amber Side & Roof Clearance Marker LEDs + Red Tail Bars on Docked Reefer Truck
@@ -591,19 +598,19 @@ export function buildRoadAndFpoMicroDetails(params: {
   const redLedMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
   const truckMarkerCoords: Array<[number, number, number, boolean]> = [
     // Left & right upper box amber clearance LEDs
-    [3.25 - 1.06, 3.06, 4.15, true],
-    [3.25 - 1.06, 3.06, 5.85, true],
-    [3.25 - 1.06, 3.06, 7.6, true],
-    [3.25 + 1.06, 3.06, 4.15, true],
-    [3.25 + 1.06, 3.06, 5.85, true],
-    [3.25 + 1.06, 3.06, 7.6, true],
+    [WH_BAY2_LOCAL_X - 1.06, 3.06, truckZ - 2.1, true],
+    [WH_BAY2_LOCAL_X - 1.06, 3.06, truckZ - 0.4, true],
+    [WH_BAY2_LOCAL_X - 1.06, 3.06, truckZ + 1.35, true],
+    [WH_BAY2_LOCAL_X + 1.06, 3.06, truckZ - 2.1, true],
+    [WH_BAY2_LOCAL_X + 1.06, 3.06, truckZ - 0.4, true],
+    [WH_BAY2_LOCAL_X + 1.06, 3.06, truckZ + 1.35, true],
     // Cab roof triple amber clearance beacons
-    [3.25 - 0.52, 2.46, 9.52, true],
-    [3.25, 2.46, 9.52, true],
-    [3.25 + 0.52, 2.46, 9.52, true],
+    [WH_BAY2_LOCAL_X - 0.52, 2.46, truckZ + 3.27, true],
+    [WH_BAY2_LOCAL_X, 2.46, truckZ + 3.27, true],
+    [WH_BAY2_LOCAL_X + 0.52, 2.46, truckZ + 3.27, true],
     // Lower rear corner red dock marker strips
-    [3.25 - 1.06, 0.96, 4.1, false],
-    [3.25 + 1.06, 0.96, 4.1, false],
+    [WH_BAY2_LOCAL_X - 1.06, 0.96, truckZ - 2.15, false],
+    [WH_BAY2_LOCAL_X + 1.06, 0.96, truckZ - 2.15, false],
   ];
   const truckMarkerMeshes: THREE.Mesh[] = [];
   for (const [mx, my, mz, isAmber] of truckMarkerCoords) {
@@ -730,16 +737,40 @@ export function buildRoadAndFpoMicroDetails(params: {
       splashMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // #12. Cold-Room Sliding Door proximity -> Amber Flashing Safety Strobe + Rolling Vapor Spill
+    // #12. Cold-Room Sliding Door proximity OR manual/HUD open -> Amber Flashing Safety Strobe + Rolling Vapor Spill
     let actorDistToDoor = 999;
     if (ctx.actorPos) {
-      actorDistToDoor = Math.hypot(
-        ctx.actorPos.x - WH_COLD_DOOR_WORLD_X,
-        ctx.actorPos.z - WH_COLD_DOOR_WORLD_Z,
+      actorDistToDoor = Math.min(
+        actorDistToDoor,
+        Math.hypot(
+          ctx.actorPos.x - WH_COLD_DOOR_WORLD_X,
+          ctx.actorPos.z - WH_COLD_DOOR_WORLD_Z,
+        ),
       );
     }
-    const doorTriggered = actorDistToDoor < 3.65;
-    doorOpenLevel = THREE.MathUtils.damp(doorOpenLevel, doorTriggered ? 1.0 : 0.0, 4.2, dt);
+    if (ctx.walkCamPos) {
+      actorDistToDoor = Math.min(
+        actorDistToDoor,
+        Math.hypot(
+          ctx.walkCamPos.x - WH_COLD_DOOR_WORLD_X,
+          ctx.walkCamPos.z - WH_COLD_DOOR_WORLD_Z,
+        ),
+      );
+    }
+    const doorTriggered =
+      typeof ctx.coldDoorOpenFrac === 'number'
+        ? ctx.coldDoorOpenFrac > 0.15
+        : actorDistToDoor < 4.5;
+    doorOpenLevel = THREE.MathUtils.damp(
+      doorOpenLevel,
+      typeof ctx.coldDoorOpenFrac === 'number'
+        ? ctx.coldDoorOpenFrac
+        : doorTriggered
+          ? 1.0
+          : 0.0,
+      4.5,
+      dt,
+    );
 
     if (doorOpenLevel > 0.05) {
       const flash = 0.5 + 0.5 * Math.sin(elapsed * 14.0);
@@ -752,11 +783,11 @@ export function buildRoadAndFpoMicroDetails(params: {
       vaporMat.opacity = 0.24 * doorOpenLevel;
       for (let i = 0; i < vaporCount; i++) {
         const p = (t * 0.55 + i / vaporCount) % 1;
-        const laneX = -3.15 + ((i * 0.39) % 1.55);
+        const laneX = WH_COLD_DOOR_LOCAL_X - 1.05 + ((i * 0.44) % 2.1);
         _dummy.position.set(
           laneX + Math.sin(t * 1.4 + i) * 0.14,
           WH_FLOOR_Y + 0.12 + (1 - p) * 0.38,
-          WH_FRONT_Z - 0.1 + p * 1.35,
+          WH_FRONT_Z - 0.1 + p * 1.65,
         );
         _dummy.rotation.set(0, p * 2.1, 0);
         const sc = (0.5 + p * 1.45) * (1 - p * 0.35);
@@ -771,19 +802,19 @@ export function buildRoadAndFpoMicroDetails(params: {
       vaporMesh.visible = false;
     }
 
-    // #13. Parting Translucent PVC Thermal Strip Curtains as Ramesh walks through the doorway
+    // #13. Parting Translucent PVC Thermal Strip Curtains as Ramesh or Walking User passes through doorway
     for (let i = 0; i < pvcStrips.length; i++) {
       const st = pvcStrips[i];
       let targetTiltX = Math.sin(elapsed * 1.8 + st.basePhase) * 0.045;
       let targetTiltZ = Math.cos(elapsed * 1.3 + st.basePhase) * 0.025;
-      if (ctx.actorPos) {
-        const dz = ctx.actorPos.z - (WH_COLD_DOOR_WORLD_Z - 0.14);
-        const dx = ctx.actorPos.x - st.worldX;
-        if (Math.abs(dz) < 0.95 && Math.abs(dx) < 0.72) {
-          const proximity = (1 - Math.abs(dz) / 0.95) * (1 - Math.abs(dx) / 0.72);
-          // Push strips smoothly forward/backward & sideways out of the farmer's path
-          targetTiltX = (dz >= 0 ? -1 : 1) * proximity * 0.68;
-          targetTiltZ = (dx >= 0 ? -1 : 1) * proximity * 0.48;
+      for (const pos of [ctx.actorPos, ctx.walkCamPos]) {
+        if (!pos) continue;
+        const dz = pos.z - (WH_COLD_DOOR_WORLD_Z - 0.14);
+        const dx = pos.x - st.worldX;
+        if (Math.abs(dz) < 1.05 && Math.abs(dx) < 0.85) {
+          const proximity = (1 - Math.abs(dz) / 1.05) * (1 - Math.abs(dx) / 0.85);
+          targetTiltX = (dz >= 0 ? -1 : 1) * proximity * 0.72;
+          targetTiltZ = (dx >= 0 ? -1 : 1) * proximity * 0.52;
         }
       }
       st.mesh.rotation.x = THREE.MathUtils.damp(st.mesh.rotation.x, targetTiltX, 7.5, dt);
@@ -804,9 +835,9 @@ export function buildRoadAndFpoMicroDetails(params: {
     for (let i = 0; i < exhaustCount; i++) {
       const p = (t * 0.95 + i / exhaustCount) % 1;
       _dummy.position.set(
-        3.25 + Math.sin(t * 2.4 + i * 1.5) * 0.08 * p,
+        WH_BAY2_LOCAL_X + Math.sin(t * 2.4 + i * 1.5) * 0.08 * p,
         3.38 + p * 0.85,
-        7.63 + p * 0.28,
+        truckZ + 1.38 + p * 0.28,
       );
       _dummy.rotation.set(0, p * 2.0, 0);
       const sc = (0.45 + p * 1.35) * (1 - p * 0.45);

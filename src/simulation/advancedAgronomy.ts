@@ -1,5 +1,5 @@
 import { PhysicsSnapshot, SimulationState } from '../types/classroom';
-import { SOIL_PROFILES } from './soilPhysics';
+import { getEffectiveSubstrateProfile } from './soilPhysics';
 import {
   computeFao56PenmanMonteith,
   computeFeddesRootUptakeFactor,
@@ -102,6 +102,7 @@ export function computeAdvancedAgronomy(
   const pressureKpa = clim.pressureKpa ?? 101.325;
   const isOpenField = simState.modelId === 'open-furrow';
   const isNft = simState.modelId === 'hydroponic-nft';
+  const isStrawberry = simState.modelId === 'strawberry-cocopeat';
 
   // Effective EC & climate under active fault injection
   const effectiveEc =
@@ -211,7 +212,10 @@ export function computeAdvancedAgronomy(
     faultMode === 'fan-failure'
       ? -18
       : (clim.hafActive ? 14 : 0) + (clim.fansActive ? 16 : 0) + (clim.ventOpen ? 10 : 0);
-  const botrytisRiskPct = Math.round(clamp(wetnessScore + dewScore + condScore - airflowMitigation, 4, 98));
+  const botrytisCropBias = isStrawberry ? 8 : 0;
+  const botrytisRiskPct = Math.round(
+    clamp(wetnessScore + dewScore + condScore + botrytisCropBias - airflowMitigation, 4, 98),
+  );
   const botrytisStatus: 'Low' | 'Watch' | 'High' =
     botrytisRiskPct >= 62 ? 'High' : botrytisRiskPct >= 34 ? 'Watch' : 'Low';
 
@@ -228,37 +232,61 @@ export function computeAdvancedAgronomy(
     clamp(totalYieldG / Math.max(12, physics.appliedLiters), 0, 140).toFixed(1),
   );
 
-  // 12. pH nutrient lockout & effective uptake efficiency (ideal band ~ 5.8..6.4)
+  // 12. pH nutrient lockout & effective uptake efficiency (Strawberry prefers acidic 5.5..6.1; Tomato 5.8..6.4)
+  const phMin = isStrawberry ? 5.5 : 5.7;
+  const phMax = isStrawberry ? 6.1 : 6.5;
   const phDist =
-    physics.rootPh < 5.7
-      ? 5.7 - physics.rootPh
-      : physics.rootPh > 6.5
-        ? physics.rootPh - 6.5
+    physics.rootPh < phMin
+      ? phMin - physics.rootPh
+      : physics.rootPh > phMax
+        ? physics.rootPh - phMax
         : 0;
-  const saltPenalty = effectiveEc > 2.8 ? (effectiveEc - 2.8) * 14 : 0;
+  const saltLimit = isStrawberry ? 1.8 : 2.8;
+  const saltPenalty = effectiveEc > saltLimit ? (effectiveEc - saltLimit) * (isStrawberry ? 22 : 14) : 0;
   const oxygenPenalty = physics.rootOxygenPct < 58 ? (58 - physics.rootOxygenPct) * 0.9 : 0;
   const nutrientUptakePct = Math.round(clamp(98 - phDist * 28 - saltPenalty - oxygenPenalty, 22, 99));
 
-  // 13. Tomato fruit quality: Brix (°Bx sugar solids) responds positively to moderate EC & high DLI
-  const brixDeg = Number(
-    clamp(4.1 + (effectiveEc - 1.2) * 0.72 + (clim.dliMolSqM / 22) * 0.95 - (physics.loamVwc > 39 ? 0.35 : 0), 3.6, 8.2).toFixed(1),
-  );
+  // 13. Fruit sweetness: Brix (°Bx sugar solids) — Strawberry reaches 8.0–11.8°Bx with cool nights & high DLI
+  const brixDeg = isStrawberry
+    ? Number(
+        clamp(
+          7.6 +
+            (clim.dliMolSqM / 20) * 1.9 +
+            clamp((23 - effectiveTempC) * 0.18, -1.2, 1.4) +
+            clamp((effectiveEc - 1.0) * 0.85, -0.4, 0.9) -
+            (effectiveEc > 1.9 ? (effectiveEc - 1.9) * 0.8 : 0),
+          6.8,
+          12.2,
+        ).toFixed(1),
+      )
+    : Number(
+        clamp(
+          4.1 +
+            (effectiveEc - 1.2) * 0.72 +
+            (clim.dliMolSqM / 22) * 0.95 -
+            (physics.loamVwc > 39 ? 0.35 : 0),
+          3.6,
+          8.2,
+        ).toFixed(1),
+      );
 
-  // 14. Pollination / fruit-set % (optimal RH 50..70%, mild temp, active airflow/bees)
+  // 14. Pollination / fruit-set % (optimal RH 50..70%, cooler heat threshold for strawberry pollen)
   const rhPollPenalty =
     effectiveRhPct < 42
       ? (42 - effectiveRhPct) * 1.4
       : effectiveRhPct > 78
         ? (effectiveRhPct - 78) * 1.5
         : 0;
-  const heatPollPenalty = effectiveTempC > 29 ? (effectiveTempC - 29) * 5.2 : 0;
+  const heatPollThresh = isStrawberry ? 26.5 : 29;
+  const heatPollPenalty =
+    effectiveTempC > heatPollThresh ? (effectiveTempC - heatPollThresh) * 5.2 : 0;
   const airflowBonus = clim.hafActive && faultMode !== 'fan-failure' ? 6 : 0;
   const fruitSetPct = Math.round(clamp(93 + airflowBonus - rhPollPenalty - heatPollPenalty, 34, 98));
 
-  // 15. Blossom-End Rot (BER) risk driven by low Ca flow, high EC, & VPD spikes
+  // 15. Calcium disorder risk: BER (Tomato/Pepper) or Leaf Tipburn & Misshapen Berry Risk (Strawberry)
   const caBase = physics.calciumStatus === 'Optimal' ? 8 : physics.calciumStatus === 'Low Ca Flow' ? 36 : 54;
-  const berVpd = Math.max(0, psychrometrics.vpdKpa - 1.3) * 18;
-  const berEc = Math.max(0, effectiveEc - 2.4) * 14;
+  const berVpd = Math.max(0, psychrometrics.vpdKpa - (isStrawberry ? 1.15 : 1.3)) * 18;
+  const berEc = Math.max(0, effectiveEc - (isStrawberry ? 1.65 : 2.4)) * (isStrawberry ? 22 : 14);
   const berRiskPct = Math.round(clamp(caBase + berVpd + berEc, 4, 96));
 
   // 16. Estimated day-night differential (DIF) & K:Ca balance
@@ -267,7 +295,7 @@ export function computeAdvancedAgronomy(
     clamp(1.55 + Math.max(0, effectiveEc - 1.8) * 0.32 + (physics.calciumStatus !== 'Optimal' ? 0.55 : 0), 1.1, 3.6).toFixed(2),
   );
 
-  // 17. IPM pest risk (Tuta absoluta / thrips / whitefly)
+  // 17. IPM pest risk (Tuta absoluta / spider mites / thrips / whitefly)
   const warmPestBase = clamp((effectiveTempC - 16) * 2.4 + (effectiveRhPct > 75 ? 10 : 0), 8, 58);
   const maintenanceMitigation = Math.min(34, maintenanceCompletedCount * 9);
   const pestRiskPct = Math.round(clamp(warmPestBase + (faultMode === 'fan-failure' ? 14 : 0) - maintenanceMitigation, 5, 92));
@@ -280,8 +308,8 @@ export function computeAdvancedAgronomy(
 
   // Identify primary limiting agronomic factor
   let limitingFactor = 'Balanced';
-  if (faultMode === 'high-ec-spike' || effectiveEc > 3.2) {
-    limitingFactor = 'Osmotic Salt Stress';
+  if (faultMode === 'high-ec-spike' || effectiveEc > (isStrawberry ? 2.0 : 3.2)) {
+    limitingFactor = isStrawberry ? 'Coir Salt Stress (>1.8 dS/m)' : 'Osmotic Salt Stress';
   } else if (faultMode === 'fan-failure') {
     limitingFactor = 'Stagnant Heat / Humidity';
   } else if (faultMode === 'clogged-emitter') {
@@ -289,9 +317,9 @@ export function computeAdvancedAgronomy(
   } else if (faultMode === 'low-pressure') {
     limitingFactor = 'Low Manifold Head';
   } else if (botrytisStatus === 'High') {
-    limitingFactor = 'Leaf Wetness / Botrytis';
+    limitingFactor = isStrawberry ? 'Gray Mold / Botrytis Risk' : 'Leaf Wetness / Botrytis';
   } else if (phDist > 0.35) {
-    limitingFactor = physics.rootPh < 5.7 ? 'Acidic pH Lockout' : 'Alkaline pH Lockout';
+    limitingFactor = physics.rootPh < phMin ? 'Acidic pH Lockout' : 'Alkaline pH Lockout';
   } else if (physics.rootOxygenPct < 55) {
     limitingFactor = 'Root Hypoxia (Low O₂)';
   } else if (totalWaterPotentialKpa < -180) {
@@ -314,7 +342,7 @@ export function computeAdvancedAgronomy(
   }
 
   // 19. 1D Diurnal Soil Heat Conduction Wave & 3-Phase Volumetric Pore-Space Breakdown
-  const soilProfile = SOIL_PROFILES[simState.soilType];
+  const soilProfile = getEffectiveSubstrateProfile(simState.soilType, simState.modelId);
   const { thermal: soilThermal, phases: soilPhases } = computeSoilThermalAndPhaseProfile({
     soilType: simState.soilType,
     airTempC: effectiveTempC,

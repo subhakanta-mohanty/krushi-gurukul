@@ -8,44 +8,72 @@ import * as THREE from 'three';
  */
 
 export const ROAD_VALLEY_Y = -1.215;
-export const WH_FLOOR_WORLD_Y = -1.24 + 0.28; // -0.96
-export const WH_COLD_DOOR_WORLD_X = -21.5 - 2.4; // -23.9
-export const WH_COLD_DOOR_WORLD_Z = 18.5 + 3.6; // 22.1
-export const WH_STAFF_DOOR_WORLD_X = -21.5 + 1.1; // -20.4
-export const WH_STORAGE_DROP_X = -21.5 - 2.6; // -24.1 (inside cold room aisle)
-export const WH_STORAGE_DROP_Z = 18.5 - 0.1; // 18.4 (between cold storage racks)
+
+// Shared single source of truth for the Mega 26m × 20m × 6.2m Regional FPO Packhouse & Cold-Storage Complex
+export const WH_WORLD_X = -32.5;
+export const WH_WORLD_Y = -1.24;
+export const WH_WORLD_Z = 29.5;
+export const WH_W = 26.0; // Mega regional complex width (m): spans X in [-45.5 .. -19.5]
+export const WH_D = 20.0; // Mega regional complex breadth/depth (m): spans Z in [19.5 .. 39.5]
+export const WH_H = 6.2; // High-bay industrial eave height (m), ridge ~8.0m
+export const WH_FLOOR_Y = 0.28;
+export const WH_FLOOR_WORLD_Y = WH_WORLD_Y + WH_FLOOR_Y; // -0.96
+
+// 5 Articulated Door Local Coordinates inside FPO Complex
+export const WH_COLD_DOOR_LOCAL_X = -6.5; // Cold-Room Heavy Sliding Blast Door (2.8m wide)
+export const WH_STAFF_DOOR_LOCAL_X = 0.8; // Biosecurity Personnel Glass Swing Door (1.2m wide)
+export const WH_BAY1_LOCAL_X = 4.6; // Motorized Overhead Roller Shutter Bay #1 (2.8m wide)
+export const WH_BAY2_LOCAL_X = 9.2; // Motorized Overhead Roller Shutter Bay #2 (2.8m wide)
+export const WH_INTERNAL_DOOR_LOCAL_X = -0.6; // Internal PUF Partition Wall X
+export const WH_INTERNAL_DOOR_LOCAL_Z = 2.0; // Internal Cold-Chamber Sliding Pass-Through Door Z (2.6m wide)
+
+export const WH_COLD_DOOR_WORLD_X = WH_WORLD_X + WH_COLD_DOOR_LOCAL_X; // -39.0
+export const WH_COLD_DOOR_WORLD_Z = WH_WORLD_Z + WH_D / 2; // 39.5
+export const WH_STAFF_DOOR_WORLD_X = WH_WORLD_X + WH_STAFF_DOOR_LOCAL_X; // -31.7
+export const WH_BAY1_WORLD_X = WH_WORLD_X + WH_BAY1_LOCAL_X; // -27.9
+export const WH_BAY2_WORLD_X = WH_WORLD_X + WH_BAY2_LOCAL_X; // -23.3
+export const WH_INTERNAL_DOOR_WORLD_X = WH_WORLD_X + WH_INTERNAL_DOOR_LOCAL_X; // -33.1
+export const WH_INTERNAL_DOOR_WORLD_Z = WH_WORLD_Z + WH_INTERNAL_DOOR_LOCAL_Z; // 31.5
+
+export const WH_STORAGE_DROP_X = WH_WORLD_X + WH_COLD_DOOR_LOCAL_X; // -39.0 (wide 3.8m central cold-room aisle)
+export const WH_STORAGE_DROP_Z = WH_WORLD_Z - 1.5; // 28.0 (deep inside 20m cold chamber between pallet racks)
+
+export const WH_SLAB_FRONT_WORLD_Z = WH_COLD_DOOR_WORLD_Z + 1.2; // 40.7 (raised dock apron edge)
+export const WH_RAMP_FOOT_WORLD_Z = WH_SLAB_FRONT_WORLD_Z + 2.0; // 42.7 (meets paved forecourt plaza)
 
 export const RAMP_START_Z = 4.95; // Top of concrete ramp at polyhouse front apron (y = 0.0)
 export const RAMP_END_Z = 8.95; // Bottom of concrete ramp at valley level (y = -1.215)
 
-/** Centerline control points of the curved paved farm road at valley level (y = ROAD_VALLEY_Y) */
+/** Centerline control points of the extended curved paved farm road at valley level (y = ROAD_VALLEY_Y) */
 export const FARM_ROAD_CONTROL_POINTS: ReadonlyArray<readonly [number, number]> = [
   [0.0, RAMP_END_Z],
-  [-1.2, 11.2],
-  [-5.8, 13.4],
-  [-11.4, 17.2],
-  [-13.5, 23.6],
-  [-15.8, 29.5],
-  [-21.4, 29.5],
-  [WH_COLD_DOOR_WORLD_X, 26.2],
-  [WH_COLD_DOOR_WORLD_X, 24.3],
+  [-1.5, 12.0],
+  [-6.8, 15.6],
+  [-11.8, 22.0],
+  [-13.6, 32.0],
+  [-15.4, 44.5],
+  [-21.5, 48.2],
+  [-30.5, 48.0],
+  [WH_COLD_DOOR_WORLD_X, 45.8],
+  [WH_COLD_DOOR_WORLD_X, WH_RAMP_FOOT_WORLD_Z - 0.05],
 ];
 
-/** Ordered 2D walking waypoints from polyhouse front door -> FPO cold-storage rack */
+/** Ordered 2D walking waypoints from polyhouse front door -> Mega FPO cold-storage aisle */
 export const FARM_TO_FPO_WAYPOINTS: ReadonlyArray<readonly [number, number]> = [
   [0.0, 4.75],
   [0.0, 6.95],
   [0.0, RAMP_END_Z],
-  [-1.6, 11.35],
-  [-5.8, 13.4],
-  [-11.4, 17.2],
-  [-13.5, 23.6],
-  [-15.8, 29.4],
-  [-21.4, 29.4],
-  [WH_COLD_DOOR_WORLD_X, 26.2],
-  [WH_COLD_DOOR_WORLD_X, 24.1],
-  [WH_COLD_DOOR_WORLD_X, 22.15], // Cold-Room Sliding Blast Door threshold
-  [WH_COLD_DOOR_WORLD_X, 20.1],
+  [-1.6, 12.0],
+  [-6.8, 15.6],
+  [-11.8, 22.0],
+  [-13.6, 32.0],
+  [-15.4, 44.5],
+  [-21.5, 48.2],
+  [-30.5, 48.0],
+  [WH_COLD_DOOR_WORLD_X, 45.8],
+  [WH_COLD_DOOR_WORLD_X, WH_RAMP_FOOT_WORLD_Z],
+  [WH_COLD_DOOR_WORLD_X, WH_COLD_DOOR_WORLD_Z + 0.1], // Cold-Room Sliding Blast Door threshold
+  [WH_COLD_DOOR_WORLD_X, WH_COLD_DOOR_WORLD_Z - 4.0],
   [WH_STORAGE_DROP_X, WH_STORAGE_DROP_Z],
 ];
 
@@ -54,8 +82,8 @@ export const FARM_TO_FPO_WAYPOINTS: ReadonlyArray<readonly [number, number]> = [
  *   - Polyhouse interior & elevated gravel apron (y = 0.0)
  *   - Sloped concrete polyhouse entry ramp (smooth 0.0 -> -1.215)
  *   - Curved paved Farm-to-FPO road & valley floor (y = -1.215)
- *   - FPO cold-room concrete entry ramp (smooth -1.215 -> -0.96)
- *   - FPO packhouse interior concrete slab (y = -0.96)
+ *   - FPO cold-room / staff / bay entry ramps (smooth -1.215 -> -0.96)
+ *   - Mega FPO packhouse interior concrete slab (y = -0.96)
  */
 export function getFarmActorGroundY(x: number, z: number): number {
   // 1. Inside polyhouse & elevated perimeter walkway pad
@@ -69,12 +97,24 @@ export function getFarmActorGroundY(x: number, z: number): number {
     return THREE.MathUtils.lerp(0.0, ROAD_VALLEY_Y, t);
   }
 
-  // 3. FPO Packhouse concrete interior slab & front dock ramp
-  if (x >= -27.4 && x <= -15.6 && z >= 14.7 && z <= 22.85) {
+  // 3. Mega FPO Packhouse concrete interior slab & front dock ramps
+  const slabMinX = WH_WORLD_X - WH_W / 2 - 1.4;
+  const slabMaxX = WH_WORLD_X + WH_W / 2 + 1.4;
+  const slabMinZ = WH_WORLD_Z - WH_D / 2 - 1.0;
+  if (x >= slabMinX && x <= slabMaxX && z >= slabMinZ && z <= WH_SLAB_FRONT_WORLD_Z) {
     return WH_FLOOR_WORLD_Y;
   }
-  if (x >= -26.8 && x <= -16.2 && z > 22.85 && z <= 24.45) {
-    const t = THREE.MathUtils.clamp((24.45 - z) / (24.45 - 22.85), 0, 1);
+  if (
+    x >= WH_COLD_DOOR_WORLD_X - 4.0 &&
+    x <= WH_BAY2_WORLD_X + 2.4 &&
+    z > WH_SLAB_FRONT_WORLD_Z &&
+    z <= WH_RAMP_FOOT_WORLD_Z + 0.25
+  ) {
+    const t = THREE.MathUtils.clamp(
+      (WH_RAMP_FOOT_WORLD_Z - z) / (WH_RAMP_FOOT_WORLD_Z - WH_SLAB_FRONT_WORLD_Z),
+      0,
+      1,
+    );
     return THREE.MathUtils.lerp(ROAD_VALLEY_Y, WH_FLOOR_WORLD_Y, t);
   }
 
@@ -136,7 +176,7 @@ function createPavedAsphaltRoadTexture(
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(1, 12);
+  tex.repeat.set(1, 18);
   tex.anisotropy = anisotropy;
   disposables.push(tex);
   return tex;
@@ -280,8 +320,8 @@ export function buildPavedFarmToFpoRoad(params: {
   // -------------------------------------------------------------------------
   const curvePts = FARM_ROAD_CONTROL_POINTS.map(([x, z]) => new THREE.Vector3(x, ROAD_VALLEY_Y, z));
   const roadCurve = new THREE.CatmullRomCurve3(curvePts, false, 'catmullrom', 0.45);
-  const samples = 72;
-  const roadHalfW = 1.55; // 3.1m wide proper paved farm road
+  const samples = 96;
+  const roadHalfW = 1.75; // 3.5m wide commercial paved farm-to-FPO haul road
   const kerbW = 0.16;
   const kerbH = 0.085;
 
@@ -346,8 +386,8 @@ export function buildPavedFarmToFpoRoad(params: {
   // Continuous raised concrete kerb rails flanking both road edges
   const kerbCurveL = new THREE.CatmullRomCurve3(kerbPtsL);
   const kerbCurveR = new THREE.CatmullRomCurve3(kerbPtsR);
-  const kerbGeoL = new THREE.TubeGeometry(kerbCurveL, 64, kerbW * 0.48, 6, false);
-  const kerbGeoR = new THREE.TubeGeometry(kerbCurveR, 64, kerbW * 0.48, 6, false);
+  const kerbGeoL = new THREE.TubeGeometry(kerbCurveL, 84, kerbW * 0.48, 6, false);
+  const kerbGeoR = new THREE.TubeGeometry(kerbCurveR, 84, kerbW * 0.48, 6, false);
   const kerbMeshL = new THREE.Mesh(kerbGeoL, kerbMat);
   const kerbMeshR = new THREE.Mesh(kerbGeoR, kerbMat);
   kerbMeshL.receiveShadow = true;
@@ -357,23 +397,27 @@ export function buildPavedFarmToFpoRoad(params: {
   // -------------------------------------------------------------------------
   // 3. FPO FRONT PAVED FORECOURT APRON & COLD-ROOM / STAFF DOOR ACCESS RAMP
   // -------------------------------------------------------------------------
-  // Wide paved concrete plaza uniting road arrival with Cold-Room Sliding Door & Staff Entry Door
-  const fpoPlazaGeo = new THREE.BoxGeometry(8.8, 0.04, 3.6);
+  // Wide commercial paved concrete plaza uniting road arrival with Cold-Room Door, Staff Door & Dual Loading Bays
+  const fpoPlazaGeo = new THREE.BoxGeometry(29.5, 0.04, 8.4);
   const fpoPlaza = new THREE.Mesh(fpoPlazaGeo, concreteWallMat);
-  fpoPlaza.position.set(-22.2, ROAD_VALLEY_Y - 0.005, 25.4);
+  fpoPlaza.position.set(WH_WORLD_X + 0.5, ROAD_VALLEY_Y - 0.005, WH_RAMP_FOOT_WORLD_Z + 3.8);
   fpoPlaza.receiveShadow = true;
   group.add(fpoPlaza);
 
-  // Sloped concrete ramp climbing smoothly from valley plaza (z = 24.45, y = -1.215) to FPO slab (z = 22.85, y = -0.96)
-  const fpoRampLen = 1.65;
+  // Sloped concrete ramp climbing smoothly from valley plaza (z = WH_RAMP_FOOT_WORLD_Z) to FPO slab (z = WH_SLAB_FRONT_WORLD_Z)
+  const fpoRampLen = WH_RAMP_FOOT_WORLD_Z - WH_SLAB_FRONT_WORLD_Z; // 2.0m
   const fpoRampRise = WH_FLOOR_WORLD_Y - ROAD_VALLEY_Y; // +0.255m
-  const fpoRampW = 5.4; // Spans cleanly across both Cold-Room Door (-23.9) and Staff Door (-20.4)
+  const fpoRampW = 13.8; // Spans generously across both Cold-Room Door (-39.0) and Staff Entry Door (-31.7)
   const fpoRampHyp = Math.hypot(fpoRampLen, fpoRampRise);
   const fpoRampPitch = Math.atan2(fpoRampRise, fpoRampLen);
-  const fpoRampGeo = new THREE.BoxGeometry(fpoRampW, 0.06, fpoRampHyp + 0.06);
+  const fpoRampGeo = new THREE.BoxGeometry(fpoRampW, 0.06, fpoRampHyp + 0.08);
   const fpoRampMesh = new THREE.Mesh(fpoRampGeo, rampMat);
   fpoRampMesh.rotation.x = fpoRampPitch;
-  fpoRampMesh.position.set(-22.4, (ROAD_VALLEY_Y + WH_FLOOR_WORLD_Y) * 0.5 - 0.02, 23.65);
+  fpoRampMesh.position.set(
+    (WH_COLD_DOOR_WORLD_X + WH_STAFF_DOOR_WORLD_X) * 0.5 - 0.4,
+    (ROAD_VALLEY_Y + WH_FLOOR_WORLD_Y) * 0.5 - 0.02,
+    (WH_SLAB_FRONT_WORLD_Z + WH_RAMP_FOOT_WORLD_Z) * 0.5,
+  );
   fpoRampMesh.receiveShadow = true;
   group.add(fpoRampMesh);
 

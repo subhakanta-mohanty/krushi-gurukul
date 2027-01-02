@@ -1,5 +1,8 @@
 import { MouseEvent, useEffect, useState } from 'react';
-import { buildSoilRetentionCurvePoints, SOIL_PROFILES } from '../simulation/soilPhysics';
+import {
+  buildSoilRetentionCurvePoints,
+  getEffectiveSubstrateProfile,
+} from '../simulation/soilPhysics';
 import { ComparisonBaseline, PhysicsSnapshot, SimulationState } from '../types/classroom';
 
 export type AnalyticsChartTab = 'moisture' | 'climate' | 'vpd' | 'balance' | 'light' | 'curve';
@@ -65,11 +68,11 @@ export function ExpandedChartModal({
 
   if (!open) return null;
 
-  const profile = SOIL_PROFILES[simState.soilType];
+  const profile = getEffectiveSubstrateProfile(simState.soilType, simState.modelId);
   const isNft = simState.modelId === 'hydroponic-nft';
   const pts = physics.history;
   const cPts = physics.climateHistory;
-  const retention = buildSoilRetentionCurvePoints(simState.soilType);
+  const retention = buildSoilRetentionCurvePoints(simState.soilType, simState.modelId);
 
   const toggleSeries = (key: string) =>
     setHiddenSeries((prev) => ({ ...prev, [key]: !prev[key] }));

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { WH_BAY2_LOCAL_X, WH_D, WH_FLOOR_Y, WH_H, WH_W } from './farmRoadPath';
 import { WAREHOUSE_POS } from './packhouseWarehouse3D';
 
 /**
@@ -495,27 +496,30 @@ export function buildWaterSolarGraphicsUpgrade(params: {
   // #12. FPO Rooftop Solar PV Anodized Rails, Clamps, Junction Boxes & Noon Heat-Convection Shimmer
   const fpoPvGroup = new THREE.Group();
   fpoPvGroup.position.copy(WAREHOUSE_POS);
-  const WH_H = 4.4;
-  const WH_FLOOR_Y = 0.28;
+  const fpoRoofPitch = 0.27;
 
-  const roofRailGeo = new THREE.BoxGeometry(9.8, 0.04, 0.055);
+  const roofRailGeo = new THREE.BoxGeometry(16.4, 0.04, 0.055);
   for (const slopeSign of [1, -1]) {
-    for (const zOff of [1.35, 2.35]) {
+    for (const zOff of [2.0, 3.3]) {
       const rail = new THREE.Mesh(roofRailGeo, steelMat);
-      rail.position.set(0.0, WH_FLOOR_Y + WH_H + 0.86 + (zOff - 1.85) * -0.29, slopeSign * zOff);
-      rail.rotation.x = slopeSign * 0.29;
+      rail.position.set(
+        0.0,
+        WH_FLOOR_Y + WH_H + 1.0 + (zOff - 2.65) * -fpoRoofPitch,
+        slopeSign * zOff,
+      );
+      rail.rotation.x = slopeSign * fpoRoofPitch;
       fpoPvGroup.add(rail);
     }
   }
-  // Anodized silver mid/end clamps pinning all 8 rooftop arrays
+  // Anodized silver mid/end clamps pinning rooftop arrays across Mega 26m span
   const pvClampGeo = new THREE.BoxGeometry(0.07, 0.065, 0.08);
-  const pvClampMesh = new THREE.InstancedMesh(pvClampGeo, steelMat, 20);
+  const pvClampMesh = new THREE.InstancedMesh(pvClampGeo, steelMat, 18);
   let cIdx = 0;
   for (const slopeSign of [1, -1]) {
-    for (let i = 0; i < 5; i++) {
-      const cx = -4.82 + i * 2.45;
-      _dummy.position.set(cx, WH_FLOOR_Y + WH_H + 0.9, slopeSign * 1.85);
-      _dummy.rotation.set(slopeSign * 0.29, 0, 0);
+    for (let i = 0; i < 9; i++) {
+      const cx = -11.2 + i * 2.8;
+      _dummy.position.set(cx, WH_FLOOR_Y + WH_H + 1.18, slopeSign * 4.2);
+      _dummy.rotation.set(slopeSign * fpoRoofPitch, 0, 0);
       _dummy.scale.set(1, 1, 1);
       _dummy.updateMatrix();
       pvClampMesh.setMatrixAt(cIdx++, _dummy.matrix);
@@ -523,13 +527,13 @@ export function buildWaterSolarGraphicsUpgrade(params: {
   }
   pvClampMesh.instanceMatrix.needsUpdate = true;
   // Weatherproof rooftop DC junction combiner box near eave
-  const jBoxGeo = new THREE.BoxGeometry(0.32, 0.24, 0.14);
+  const jBoxGeo = new THREE.BoxGeometry(0.36, 0.28, 0.14);
   const jBox = new THREE.Mesh(jBoxGeo, whiteMat);
-  jBox.position.set(-4.95, WH_FLOOR_Y + WH_H - 0.18, 3.66);
+  jBox.position.set(-WH_W / 2 + 0.85, WH_FLOOR_Y + WH_H - 0.18, WH_D / 2 + 0.06);
   fpoPvGroup.add(pvClampMesh, jBox);
 
   // Noon Thermal Convection Shimmer puffs gently rising over FPO rooftop PV at high irradiance
-  const heatGeo = new THREE.PlaneGeometry(1.1, 0.65);
+  const heatGeo = new THREE.PlaneGeometry(1.35, 0.72);
   const heatMat = new THREE.MeshBasicMaterial({
     color: 0xfef9c3,
     transparent: true,
@@ -539,13 +543,13 @@ export function buildWaterSolarGraphicsUpgrade(params: {
     side: THREE.DoubleSide,
   });
   const heatShimmers: Array<{ mesh: THREE.Mesh; baseX: number; baseZ: number; phase: number }> = [];
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 8; i++) {
     const hm = new THREE.Mesh(heatGeo, heatMat);
-    const bx = -3.6 + (i % 4) * 2.4;
-    const bz = i < 4 ? 1.8 : -1.8;
-    hm.position.set(bx, WH_FLOOR_Y + WH_H + 1.25, bz);
+    const bx = -9.0 + (i % 4) * 6.0;
+    const bz = i < 4 ? 4.2 : -4.2;
+    hm.position.set(bx, WH_FLOOR_Y + WH_H + 1.56, bz);
     fpoPvGroup.add(hm);
-    heatShimmers.push({ mesh: hm, baseX: bx, baseZ: bz, phase: i * 0.37 });
+    heatShimmers.push({ mesh: hm, baseX: bx, baseZ: bz, phase: i * 0.29 });
   }
   group.add(fpoPvGroup);
 
@@ -567,8 +571,8 @@ export function buildWaterSolarGraphicsUpgrade(params: {
     [6.95, GROUND_Y + 0.015, 3.65, 2.8, 1.5], // Farm Utility Rack
     [8.55, GROUND_Y + 0.015, 3.35, 1.4, 1.25], // Cocopeat/NPK Pallet
     [-3.55, GROUND_Y + 0.015, 10.25, 0.9, 0.9], // Directional Road Signpost
-    [WAREHOUSE_POS.x + 3.25, GROUND_Y + 0.02, WAREHOUSE_POS.z + 6.25, 3.1, 6.2], // Docked Reefer Truck AO
-    [WAREHOUSE_POS.x - 6.45, GROUND_Y + 0.02, WAREHOUSE_POS.z - 0.2, 1.8, 5.2], // FPO Twin Condensers AO
+    [WAREHOUSE_POS.x + WH_BAY2_LOCAL_X, GROUND_Y + 0.02, WAREHOUSE_POS.z + WH_D / 2 + 2.65, 3.2, 6.4], // Docked Reefer Truck AO
+    [WAREHOUSE_POS.x - WH_W / 2 - 0.85, GROUND_Y + 0.02, WAREHOUSE_POS.z, 2.0, 9.2], // FPO Triple Condensers AO
   ];
   for (const [ax, ay, az, sx, sz] of aoPlacements) {
     const m = new THREE.Mesh(aoGeo, aoMat);

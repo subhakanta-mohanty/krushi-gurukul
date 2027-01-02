@@ -65,7 +65,7 @@ export function ScientificLabPanel({
     () => computeExternalPhotosynthesis(physics, simState),
     [physics, simState],
   );
-  const photoSystemActive = overlays.showPhotosynthesisSystem !== false;
+  const photoSystemActive = Boolean(overlays.showPhotosynthesisSystem);
 
   const patch = (partial: Partial<ScientificOverlayOptions>) => {
     onChange({ ...overlays, ...partial });
