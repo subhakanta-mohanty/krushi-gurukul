@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import {
-  CARETAKER_TASK_MAP,
   CaretakerMode,
   CaretakerTaskDef,
   CaretakerTaskId,
+  getCaretakerTaskDef,
   PolyhouseDoorMode,
 } from '../simulation/caretakerSystem';
 import {
@@ -23,19 +23,28 @@ import {
   WH_WORLD_X,
   WH_WORLD_Z,
 } from './farmRoadPath';
-import { FpoDoorId } from '../types/classroom';
+import { FarmModelId, FpoDoorId, SeasonId, WeatherId } from '../types/classroom';
+import { CaretakerParticleKind, createCropCrateVisual } from './caretakerEnhancements3D';
 
 /**
  * Articulated 3D Polyhouse Caretaker ("Ramesh") with:
- *  - Composite multi-part body (boots, legs, utility belt, hi-vis vest, arms, head, sun hat)
+ *  - Composite multi-part body (boots, legs, utility belt, hi-vis vest, arms, head, sun hat / field cap)
+ *  - Dynamic Weather, Season & Cold-Room Gear (waterproof rain poncho, thermal winter/cold-room vest, emergency beacon)
+ *  - Crop-specific carried crates (Tomatoes, Strawberry punnets, NFT Lettuce totes, Bell Peppers)
  *  - Dynamic tool props: digital tablet, pruning shears, mist sprayer wand, wrench, harvest crate
- *  - Wall-safe Dijkstra waypoint graph navigation routing strictly through the Front Biosecurity
- *    Double Door (x=0, z=+2.45), Rear Utility Service Door (x=0, z=-2.45), and Exterior Perimeter
- *  - Full solid collision resolution against all 4 polyhouse walls, closed/locked doors,
- *    raised crop beds, fertigation skid, rainwater cistern, and solar PV array
- *  - Direct WASD / Arrow manual walking support with smooth wall-sliding
- *  - Overhead live status sprite & target ground waypoint ring
+ *  - Articulated Crouch / Reach-High IK-style work postures & micro-particle tool emission
+ *  - Wall-safe Dijkstra waypoint graph + Farm-to-FPO road routing & Click-to-Walk arbitrary point dispatch
+ *  - Automatic Biosecurity Footbath pause when re-entering the polyhouse from exterior/FPO zones
+ *  - First-Person POV head hide support + walked distance telemetry
  */
+
+export type CaretakerHarvestStage =
+  | 'none'
+  | 'to-bed'
+  | 'picking'
+  | 'to-warehouse'
+  | 'storing'
+  | 'returning';
 
 export interface CaretakerRigUpdateCtx {
   delta: number;
@@ -48,18 +57,36 @@ export interface CaretakerRigUpdateCtx {
   manualMoveZ: number; // -1..1 from WASD/Arrows
   isOpenFurrow: boolean;
   isPlaying: boolean;
+  modelId: FarmModelId;
+  seasonId: SeasonId;
+  weatherId: WeatherId;
+  solarHour: number;
+  isEmergency: boolean;
 }
 
 export interface CaretakerRigCallbacks {
   onPhaseChange: (phase: 'idle' | 'walking' | 'working', progress: number) => void;
   onTaskComplete: (taskId: Exclude<CaretakerTaskId, 'idle'>) => void;
   onManualMove?: () => void;
+  onDistanceDelta?: (meters: number) => void;
+  onBiosecurityChange?: (sanitized: boolean, atFootbath: boolean) => void;
+  onCustomWalkArrive?: (label: string) => void;
 }
 
 export interface CaretakerRig {
   group: THREE.Group;
   getWorldPosition: (out: THREE.Vector3) => THREE.Vector3;
   getFacingAngle: () => number;
+  getHarvestStage: () => CaretakerHarvestStage;
+  getActiveParticleKind: () => CaretakerParticleKind;
+  setFirstPersonHideHead: (hide: boolean) => void;
+  walkToPoint: (
+    x: number,
+    z: number,
+    label: string,
+    isOpenFurrow: boolean,
+    doorsLocked: boolean,
+  ) => void;
   forceTask: (taskId: CaretakerTaskId) => void;
   update: (ctx: CaretakerRigUpdateCtx) => void;
 }
@@ -706,6 +733,31 @@ export function buildCaretaker3D(params: {
   chest.position.y = 0.29;
   chest.castShadow = true;
 
+  // Dynamic Weather, Season & Cold-Room Outfit Materials
+  const rainPonchoMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    roughness: 0.34,
+    metalness: 0.06,
+    transparent: true,
+    opacity: 0.92,
+  });
+  const thermalJacketMat = new THREE.MeshStandardMaterial({
+    color: 0x1e3a5f,
+    roughness: 0.64,
+    metalness: 0.06,
+  });
+  const fieldCapMat = new THREE.MeshStandardMaterial({
+    color: 0x0f766e,
+    roughness: 0.78,
+    metalness: 0.04,
+  });
+  const emergencyBeaconMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 1.5,
+    roughness: 0.2,
+  });
+
   // High-vis agricultural safety vest overlay
   const vestGeo = new THREE.BoxGeometry(0.378, 0.34, 0.236);
   const vest = new THREE.Mesh(vestGeo, vestMat);
@@ -716,9 +768,47 @@ export function buildCaretaker3D(params: {
   const bandHigh = new THREE.Mesh(bandGeo, stripeMat);
   bandHigh.position.y = 0.32;
 
-  torsoPivot.add(pelvis, belt, buckle, pouch, chest, vest, bandLow, bandHigh);
+  // Insulated Thermal Cold-Room / Winter Puffer Vest Overlay
+  const thermalVestGroup = new THREE.Group();
+  const thermalBodyGeo = new THREE.BoxGeometry(0.398, 0.42, 0.258);
+  const thermalBody = new THREE.Mesh(thermalBodyGeo, thermalJacketMat);
+  thermalBody.position.y = 0.28;
+  const thermalCollarGeo = new THREE.CylinderGeometry(0.1, 0.115, 0.08, 12);
+  const thermalCollar = new THREE.Mesh(thermalCollarGeo, thermalJacketMat);
+  thermalCollar.position.y = 0.52;
+  thermalVestGroup.add(thermalBody, thermalCollar);
+  thermalVestGroup.visible = false;
 
-  // Head + Face + Wide-Brimmed Agri Sun Hat
+  // Waterproof Yellow Rain Poncho Overlay
+  const rainPonchoGroup = new THREE.Group();
+  const ponchoGeo = new THREE.CylinderGeometry(0.22, 0.36, 0.56, 12, 1, false);
+  const ponchoMesh = new THREE.Mesh(ponchoGeo, rainPonchoMat);
+  ponchoMesh.position.y = 0.26;
+  ponchoMesh.scale.set(1.02, 1, 0.82);
+  rainPonchoGroup.add(ponchoMesh);
+  rainPonchoGroup.visible = false;
+
+  // Shoulder Emergency Alert Beacon (active during fault sprint-jog)
+  const beaconGeo = new THREE.SphereGeometry(0.036, 8, 8);
+  const emergencyBeacon = new THREE.Mesh(beaconGeo, emergencyBeaconMat);
+  emergencyBeacon.position.set(-0.21, 0.54, 0.05);
+  emergencyBeacon.visible = false;
+
+  torsoPivot.add(
+    pelvis,
+    belt,
+    buckle,
+    pouch,
+    chest,
+    vest,
+    bandLow,
+    bandHigh,
+    thermalVestGroup,
+    rainPonchoGroup,
+    emergencyBeacon,
+  );
+
+  // Head + Face + Dynamic Headgear (Wide-Brim Sun Hat vs Compact Field Cap vs Rain Hood)
   const headPivot = new THREE.Group();
   headPivot.position.y = 0.56;
   torsoPivot.add(headPivot);
@@ -739,7 +829,9 @@ export function buildCaretaker3D(params: {
   const mustacheGeo = new THREE.BoxGeometry(0.088, 0.02, 0.025);
   const mustache = new THREE.Mesh(mustacheGeo, hairMat);
   mustache.position.set(0, 0.115, 0.12);
-  // Wide-brimmed breathable farm sun hat
+
+  // Wide-brimmed breathable farm sun hat (Summer & bright clear daylight)
+  const sunHatGroup = new THREE.Group();
   const brimGeo = new THREE.CylinderGeometry(0.28, 0.3, 0.02, 22);
   const crownGeo = new THREE.CylinderGeometry(0.115, 0.145, 0.12, 18);
   const hatBandGeo = new THREE.CylinderGeometry(0.146, 0.148, 0.032, 18);
@@ -751,7 +843,27 @@ export function buildCaretaker3D(params: {
   crown.castShadow = true;
   const hatBand = new THREE.Mesh(hatBandGeo, hatBandMat);
   hatBand.position.y = 0.268;
-  headPivot.add(neck, head, eyeL, eyeR, mustache, brim, crown, hatBand);
+  sunHatGroup.add(brim, crown, hatBand);
+
+  // Compact Agri Field Cap (Winter, Cold Room, Cloudy/Night)
+  const fieldCapGroup = new THREE.Group();
+  const capDomeGeo = new THREE.SphereGeometry(0.142, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.54);
+  const capDome = new THREE.Mesh(capDomeGeo, fieldCapMat);
+  capDome.position.y = 0.165;
+  const capVisorGeo = new THREE.BoxGeometry(0.19, 0.015, 0.11);
+  const capVisor = new THREE.Mesh(capVisorGeo, fieldCapMat);
+  capVisor.position.set(0, 0.225, 0.125);
+  fieldCapGroup.add(capDome, capVisor);
+  fieldCapGroup.visible = false;
+
+  // Rain Hood (active in rainy weather)
+  const rainHoodGeo = new THREE.SphereGeometry(0.162, 14, 12);
+  const rainHood = new THREE.Mesh(rainHoodGeo, rainPonchoMat);
+  rainHood.position.set(0, 0.165, -0.02);
+  rainHood.scale.set(1.0, 1.04, 0.96);
+  rainHood.visible = false;
+
+  headPivot.add(neck, head, eyeL, eyeR, mustache, sunHatGroup, fieldCapGroup, rainHood);
 
   // Arms (articulated shoulder → upper arm → elbow → forearm → hand)
   const upperArmGeo = new THREE.CylinderGeometry(0.056, 0.048, 0.28, 9);
@@ -836,23 +948,15 @@ export function buildCaretaker3D(params: {
   wrenchGroup.rotation.x = Math.PI / 2;
   rightArm.hand.add(wrenchGroup);
 
-  // 5. Harvest Crate with Ripe Tomatoes (held in front of torso)
-  const crateGroup = new THREE.Group();
+  // 5. Crop-Specific Harvest Crate (dynamically swaps between Tomatoes, Strawberries, NFT Lettuce, Bell Peppers)
+  const cropCrate = createCropCrateVisual(disposables, 1.0);
+  const crateGroup = cropCrate.group;
   crateGroup.position.set(0, 0.22, 0.32);
-  const crateBoxGeo = new THREE.BoxGeometry(0.42, 0.16, 0.28);
-  const crateBox = new THREE.Mesh(crateBoxGeo, crateWoodMat);
-  crateGroup.add(crateBox);
-  const tomGeo = new THREE.SphereGeometry(0.044, 8, 7);
-  for (let i = 0; i < 8; i++) {
-    const tm = new THREE.Mesh(tomGeo, tomatoMat);
-    tm.position.set(((i % 4) - 1.5) * 0.088, 0.095, (Math.floor(i / 4) - 0.5) * 0.1);
-    crateGroup.add(tm);
-  }
   torsoPivot.add(crateGroup);
 
   // --- Floating World Status Sprite (shows caretaker name + live task) ---
   const badgeCanvas = document.createElement('canvas');
-  badgeCanvas.width = 288;
+  badgeCanvas.width = 304;
   badgeCanvas.height = 76;
   const bCtx = badgeCanvas.getContext('2d')!;
   const badgeTex = new THREE.CanvasTexture(badgeCanvas);
@@ -861,7 +965,7 @@ export function buildCaretaker3D(params: {
   const badgeMat = new THREE.SpriteMaterial({ map: badgeTex, transparent: true, depthTest: false });
   const badgeSprite = new THREE.Sprite(badgeMat);
   badgeSprite.position.set(0, 1.98, 0);
-  badgeSprite.scale.set(1.18, 0.31, 1);
+  badgeSprite.scale.set(1.24, 0.31, 1);
   badgeSprite.renderOrder = 20;
   actor.add(badgeSprite);
 
@@ -898,6 +1002,10 @@ export function buildCaretaker3D(params: {
     crateWoodMat,
     tomatoMat,
     sprayMistMat,
+    rainPonchoMat,
+    thermalJacketMat,
+    fieldCapMat,
+    emergencyBeaconMat,
     shadowGeo,
     shadowMat,
     thighGeo,
@@ -910,6 +1018,10 @@ export function buildCaretaker3D(params: {
     chestGeo,
     vestGeo,
     bandGeo,
+    thermalBodyGeo,
+    thermalCollarGeo,
+    ponchoGeo,
+    beaconGeo,
     neckGeo,
     headGeo,
     eyeGeo,
@@ -917,6 +1029,9 @@ export function buildCaretaker3D(params: {
     brimGeo,
     crownGeo,
     hatBandGeo,
+    capDomeGeo,
+    capVisorGeo,
+    rainHoodGeo,
     upperArmGeo,
     foreArmGeo,
     handGeo,
@@ -928,8 +1043,6 @@ export function buildCaretaker3D(params: {
     mistGeo,
     wBarGeo,
     wHeadGeo,
-    crateBoxGeo,
-    tomGeo,
     badgeTex,
     badgeMat,
     wpGeo,
@@ -937,11 +1050,10 @@ export function buildCaretaker3D(params: {
   );
 
   // Navigation & task state
-  type HarvestStage = 'none' | 'to-bed' | 'picking' | 'to-warehouse' | 'storing' | 'returning';
   let currentTaskId: CaretakerTaskId = 'idle';
   let lastCommandSeq = -1;
   let phase: 'idle' | 'walking' | 'working' = 'idle';
-  let harvestStage: HarvestStage = 'none';
+  let harvestStage: CaretakerHarvestStage = 'none';
   let justCompletedHarvest = false;
   let workElapsed = 0;
   let lastBadgeKey = '';
@@ -951,6 +1063,21 @@ export function buildCaretaker3D(params: {
   let walkCycle = 0;
   const waypoints: THREE.Vector2[] = [];
 
+  // Custom click-to-walk state (#7)
+  let customWalkLabel: string | null = null;
+
+  // Biosecurity footbath state (#9)
+  let wasOutsidePolyhouse = false;
+  let biosecuritySanitized = true;
+  let footbathPauseRemaining = 0;
+  const FOOTBATH_PAUSE_SEC = 1.25;
+
+  // Walked distance telemetry accumulator (#9)
+  let distAccumM = 0;
+
+  // Micro-particle kind exported to particle rig (#6)
+  let activeParticleKind: CaretakerParticleKind = 'none';
+
   const PICK_DURATION = 3.2;
   const STORE_DURATION = 2.4;
 
@@ -958,6 +1085,8 @@ export function buildCaretaker3D(params: {
   let blockedByLockedDoor = false;
 
   const isInFpoOrRoadZone = (x: number, z: number) => z > 5.8 || x < -6.8;
+  const isInsidePolyhouse = (x: number, z: number) =>
+    Math.abs(x) < POLY_W - 0.1 && Math.abs(z) < POLY_D - 0.1;
 
   const buildRoadReturnPrefix = (fromX: number, fromZ: number): THREE.Vector2[] => {
     let bestIdx = FARM_TO_FPO_WAYPOINTS.length - 1;
@@ -977,8 +1106,33 @@ export function buildCaretaker3D(params: {
     return out;
   };
 
-  const buildWarehouseDeliveryRoute = (isOpenFurrow: boolean, doorsLocked: boolean) => {
+  const buildWarehouseDeliveryRoute = (
+    isOpenFurrow: boolean,
+    doorsLocked: boolean,
+    finalX = WH_STORAGE_DROP_X,
+    finalZ = WH_STORAGE_DROP_Z,
+  ) => {
     waypoints.length = 0;
+    if (isInFpoOrRoadZone(actor.position.x, actor.position.z)) {
+      // Already in FPO or road zone: join nearest forward road waypoint
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < FARM_TO_FPO_WAYPOINTS.length; i++) {
+        const [wx, wz] = FARM_TO_FPO_WAYPOINTS[i];
+        const d = Math.hypot(wx - actor.position.x, wz - actor.position.z);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      blockedByLockedDoor = false;
+      for (let i = bestIdx; i < FARM_TO_FPO_WAYPOINTS.length - 1; i++) {
+        waypoints.push(new THREE.Vector2(FARM_TO_FPO_WAYPOINTS[i][0], FARM_TO_FPO_WAYPOINTS[i][1]));
+      }
+      waypoints.push(new THREE.Vector2(finalX, finalZ));
+      return;
+    }
+
     const rampTopX = FARM_TO_FPO_WAYPOINTS[0][0];
     const rampTopZ = FARM_TO_FPO_WAYPOINTS[0][1];
     const exitPath = computeSafePath(
@@ -997,9 +1151,10 @@ export function buildCaretaker3D(params: {
     for (let i = 0; i < exitPath.length; i++) {
       waypoints.push(exitPath[i]);
     }
-    for (let i = 1; i < FARM_TO_FPO_WAYPOINTS.length; i++) {
+    for (let i = 1; i < FARM_TO_FPO_WAYPOINTS.length - 1; i++) {
       waypoints.push(new THREE.Vector2(FARM_TO_FPO_WAYPOINTS[i][0], FARM_TO_FPO_WAYPOINTS[i][1]));
     }
+    waypoints.push(new THREE.Vector2(finalX, finalZ));
   };
 
   const drawBadge = (
@@ -1008,59 +1163,89 @@ export function buildCaretaker3D(params: {
     pct: number,
     ph: string,
     lockedWait: boolean,
-    hStage: HarvestStage,
+    hStage: CaretakerHarvestStage,
+    isEmerg: boolean,
+    atFootbath: boolean,
+    customLabel: string | null,
   ) => {
     const roundedPct = Math.round(pct * 20) * 5;
-    const key = `${mode}|${task?.id ?? 'idle'}|${ph}|${hStage}|${roundedPct}|${lockedWait ? 1 : 0}`;
+    const key = `${mode}|${task?.id ?? 'idle'}|${task?.shortLabel ?? ''}|${ph}|${hStage}|${roundedPct}|${lockedWait ? 1 : 0}|${isEmerg ? 1 : 0}|${atFootbath ? 1 : 0}|${customLabel ?? ''}`;
     if (key === lastBadgeKey) return;
     lastBadgeKey = key;
 
-    bCtx.clearRect(0, 0, 288, 76);
+    bCtx.clearRect(0, 0, 304, 76);
     bCtx.fillStyle = 'rgba(11, 19, 36, 0.88)';
-    bCtx.strokeStyle = lockedWait
+    bCtx.strokeStyle = isEmerg
       ? '#f59e0b'
-      : hStage === 'to-warehouse' || hStage === 'storing'
-        ? '#38bdf8'
-        : mode === 'auto'
-          ? '#34d399'
-          : '#38bdf8';
+      : atFootbath
+        ? '#22d3ee'
+        : lockedWait
+          ? '#f59e0b'
+          : hStage === 'to-warehouse' || hStage === 'storing'
+            ? '#38bdf8'
+            : mode === 'auto'
+              ? '#34d399'
+              : '#38bdf8';
     bCtx.lineWidth = 3;
     bCtx.beginPath();
-    bCtx.roundRect(4, 4, 280, 68, 12);
+    bCtx.roundRect(4, 4, 296, 68, 12);
     bCtx.fill();
     bCtx.stroke();
 
-    bCtx.font = 'bold 16px sans-serif';
-    bCtx.fillStyle = lockedWait ? '#f59e0b' : mode === 'auto' ? '#34d399' : '#38bdf8';
-    bCtx.fillText(`RAMESH · ${mode.toUpperCase()}`, 18, 28);
+    bCtx.font = 'bold 15px sans-serif';
+    bCtx.fillStyle = isEmerg
+      ? '#fbbf24'
+      : atFootbath
+        ? '#22d3ee'
+        : lockedWait
+          ? '#f59e0b'
+          : mode === 'auto'
+            ? '#34d399'
+            : '#38bdf8';
+    bCtx.fillText(
+      isEmerg ? 'RAMESH · EMERGENCY SPRINT' : `RAMESH · ${mode.toUpperCase()}`,
+      16,
+      27,
+    );
 
-    bCtx.font = 'bold 17px monospace';
+    bCtx.font = 'bold 16px monospace';
     bCtx.fillStyle = '#f8fafc';
     let statusTxt: string;
-    if (lockedWait) {
+    if (atFootbath) {
+      statusTxt = 'SANITIZING BOOTS (BIO)';
+    } else if (lockedWait) {
       statusTxt = 'DOORS LOCKED · WAIT';
+    } else if (customLabel && ph === 'walking') {
+      statusTxt = `→ ${customLabel.toUpperCase().slice(0, 20)}`;
     } else if (hStage === 'picking') {
-      statusTxt = `PICKING CROP ${roundedPct}%`;
+      statusTxt = `LOADING CART ${roundedPct}%`;
     } else if (hStage === 'to-warehouse') {
-      statusTxt = '→ FPO COLD ROOM';
+      statusTxt = 'HAULING CART → FPO';
     } else if (hStage === 'storing') {
-      statusTxt = `STORING CRATE ${roundedPct}%`;
+      statusTxt = `STORING CRATES ${roundedPct}%`;
     } else if (hStage === 'returning') {
-      statusTxt = '← BACK TO FARM';
+      statusTxt = '← RETURNING CART';
     } else if (ph === 'idle') {
       statusTxt = 'READY (WASD / TASK)';
     } else if (ph === 'walking') {
-      statusTxt = `→ ${task?.shortLabel.toUpperCase() ?? ''}`;
+      statusTxt = `→ ${(task?.shortLabel ?? '').toUpperCase()}`;
     } else {
-      statusTxt = `${task?.shortLabel.toUpperCase() ?? ''} ${roundedPct}%`;
+      statusTxt = `${(task?.shortLabel ?? '').toUpperCase()} ${roundedPct}%`;
     }
-    bCtx.fillText(statusTxt, 18, 52);
+    bCtx.fillText(statusTxt, 16, 51);
 
-    if (ph === 'working') {
+    if (ph === 'working' || atFootbath) {
+      const barPct = atFootbath ? 1 - footbathPauseRemaining / FOOTBATH_PAUSE_SEC : pct;
       bCtx.fillStyle = 'rgba(255,255,255,0.16)';
-      bCtx.fillRect(18, 59, 252, 6);
-      bCtx.fillStyle = hStage === 'storing' ? '#38bdf8' : '#34d399';
-      bCtx.fillRect(18, 59, 252 * THREE.MathUtils.clamp(pct, 0, 1), 6);
+      bCtx.fillRect(16, 59, 272, 6);
+      bCtx.fillStyle = atFootbath
+        ? '#22d3ee'
+        : isEmerg
+          ? '#f59e0b'
+          : hStage === 'storing'
+            ? '#38bdf8'
+            : '#34d399';
+      bCtx.fillRect(16, 59, 272 * THREE.MathUtils.clamp(barPct, 0, 1), 6);
     }
     badgeTex.needsUpdate = true;
   };
@@ -1072,6 +1257,13 @@ export function buildCaretaker3D(params: {
     doorsLocked: boolean,
   ) => {
     waypoints.length = 0;
+
+    // Destination is in FPO complex or along farm road
+    if (isInFpoOrRoadZone(targetX, targetZ)) {
+      buildWarehouseDeliveryRoute(isOpenFurrow, doorsLocked, targetX, targetZ);
+      return;
+    }
+
     // If Ramesh is currently in the FPO warehouse or on the valley road, walk back along the paved road & ramp first
     if (isInFpoOrRoadZone(actor.position.x, actor.position.z)) {
       const returnPrefix = buildRoadReturnPrefix(actor.position.x, actor.position.z);
@@ -1109,11 +1301,33 @@ export function buildCaretaker3D(params: {
     }
   };
 
+  const walkToPoint = (
+    x: number,
+    z: number,
+    label: string,
+    isOpenFurrow: boolean,
+    doorsLocked: boolean,
+  ) => {
+    currentTaskId = 'idle';
+    harvestStage = 'none';
+    justCompletedHarvest = false;
+    workElapsed = 0;
+    customWalkLabel = label;
+    buildRouteTo(x, z, isOpenFurrow, doorsLocked);
+    if (!blockedByLockedDoor) {
+      phase = 'walking';
+      wpMat.color.setHex(0x38bdf8);
+      wpRing.position.set(x, getFarmActorGroundY(x, z) + 0.025, z);
+      wpRing.visible = true;
+    }
+  };
+
   const forceTask = (taskId: CaretakerTaskId) => {
     currentTaskId = taskId;
     workElapsed = 0;
     blockedByLockedDoor = false;
     justCompletedHarvest = false;
+    customWalkLabel = null;
     if (taskId === 'idle') {
       waypoints.length = 0;
       harvestStage = 'none';
@@ -1121,11 +1335,11 @@ export function buildCaretaker3D(params: {
       wpRing.visible = false;
       return;
     }
-    const def = CARETAKER_TASK_MAP.get(taskId);
-    if (!def) return;
+    const def = getCaretakerTaskDef(taskId, 'polyhouse-drip');
     harvestStage = taskId === 'harvest' ? 'to-bed' : 'none';
     buildRouteTo(def.x, def.z, false, lastDoorMode === 'closed');
     phase = 'walking';
+    wpMat.color.setHex(0x34d399);
     wpRing.position.set(def.x, getFarmActorGroundY(def.x, def.z) + 0.025, def.z);
     wpRing.visible = true;
   };
@@ -1145,63 +1359,119 @@ export function buildCaretaker3D(params: {
     const doorModeChanged = ctx.doorMode !== lastDoorMode;
     lastDoorMode = ctx.doorMode;
 
+    // Sync crop-specific produce crate contents
+    cropCrate.setCropModel(ctx.modelId);
+
+    // Sync dynamic Weather, Season & Cold-Room Outfit (#4)
+    const inColdRoom =
+      actor.position.x < WH_INTERNAL_DOOR_WORLD_X + 0.2 &&
+      actor.position.z > WH_WORLD_Z - WH_D / 2 - 0.5 &&
+      actor.position.z < WH_COLD_DOOR_WORLD_Z + 0.5;
+    const isRain = ctx.weatherId === 'rain' && !isInsidePolyhouse(actor.position.x, actor.position.z) && !inColdRoom;
+    const isColdGear = (ctx.seasonId === 'winter' || inColdRoom) && !isRain;
+    const isDuskOrNight = ctx.solarHour < 6.4 || ctx.solarHour > 18.2;
+    const wearSunHat =
+      !isRain && !isColdGear && !isDuskOrNight && ctx.weatherId === 'clear' && (ctx.seasonId === 'summer' || ctx.isOpenFurrow || !isInsidePolyhouse(actor.position.x, actor.position.z));
+
+    rainPonchoGroup.visible = isRain;
+    rainHood.visible = isRain;
+    thermalVestGroup.visible = isColdGear;
+    vest.visible = !isRain && !isColdGear;
+    sunHatGroup.visible = wearSunHat;
+    fieldCapGroup.visible = !wearSunHat && !isRain;
+
+    emergencyBeacon.visible = ctx.isEmergency;
+    if (ctx.isEmergency) {
+      emergencyBeaconMat.emissiveIntensity = 1.0 + Math.abs(Math.sin(ctx.elapsed * 9.0)) * 1.4;
+    }
+
     // Sync task assignment changes, door unlock changes, or explicit re-dispatch
     const taskChanged = ctx.activeTaskId !== currentTaskId || ctx.commandSeq !== lastCommandSeq;
     if (taskChanged) {
-      // Right after depositing a harvest crate in manual mode, App sets activeTaskId='idle':
-      // allow Ramesh to finish walking empty-handed back up the paved road to the polyhouse apron!
       if (justCompletedHarvest && ctx.activeTaskId === 'idle' && harvestStage === 'returning') {
         currentTaskId = 'idle';
         lastCommandSeq = ctx.commandSeq;
         justCompletedHarvest = false;
+      } else if (customWalkLabel && ctx.activeTaskId === 'idle' && phase === 'walking') {
+        // Keep active click-to-walk target moving when activeTaskId stays idle
+        lastCommandSeq = ctx.commandSeq;
       } else {
         currentTaskId = ctx.activeTaskId;
         lastCommandSeq = ctx.commandSeq;
         workElapsed = 0;
         blockedByLockedDoor = false;
         justCompletedHarvest = false;
+        customWalkLabel = null;
         if (currentTaskId === 'idle') {
           waypoints.length = 0;
           harvestStage = 'none';
           phase = 'idle';
           wpRing.visible = false;
         } else {
-          const def = CARETAKER_TASK_MAP.get(currentTaskId);
-          if (def) {
-            harvestStage = currentTaskId === 'harvest' ? 'to-bed' : 'none';
-            buildRouteTo(def.x, def.z, ctx.isOpenFurrow, doorsLocked);
-            phase = 'walking';
-            wpRing.position.set(def.x, getFarmActorGroundY(def.x, def.z) + 0.025, def.z);
-            wpRing.visible = true;
-          }
+          const def = getCaretakerTaskDef(currentTaskId, ctx.modelId);
+          harvestStage = currentTaskId === 'harvest' ? 'to-bed' : 'none';
+          buildRouteTo(def.x, def.z, ctx.isOpenFurrow, doorsLocked);
+          phase = 'walking';
+          wpMat.color.setHex(ctx.isEmergency ? 0xf59e0b : 0x34d399);
+          wpRing.position.set(def.x, getFarmActorGroundY(def.x, def.z) + 0.025, def.z);
+          wpRing.visible = true;
         }
       }
     } else if (doorModeChanged && phase === 'walking') {
       if (harvestStage === 'to-warehouse') {
         buildWarehouseDeliveryRoute(ctx.isOpenFurrow, doorsLocked);
       } else if (harvestStage !== 'returning' && currentTaskId !== 'idle') {
-        const def = CARETAKER_TASK_MAP.get(currentTaskId);
-        if (def) {
-          buildRouteTo(def.x, def.z, ctx.isOpenFurrow, doorsLocked);
-        }
+        const def = getCaretakerTaskDef(currentTaskId, ctx.modelId);
+        buildRouteTo(def.x, def.z, ctx.isOpenFurrow, doorsLocked);
       }
     }
 
-    const activeDef = currentTaskId !== 'idle' ? CARETAKER_TASK_MAP.get(currentTaskId) : undefined;
+    const activeDef =
+      currentTaskId !== 'idle' ? getCaretakerTaskDef(currentTaskId, ctx.modelId) : undefined;
     let isMoving = false;
     let workPct = 0;
+    activeParticleKind = 'none';
+
+    const prevPosX = actor.position.x;
+    const prevPosZ = actor.position.z;
+
+    // Track whether Ramesh went outside / FPO for automatic biosecurity footbath routine (#9)
+    const nowOutside = !ctx.isOpenFurrow && !isInsidePolyhouse(actor.position.x, actor.position.z);
+    if (nowOutside && !wasOutsidePolyhouse) {
+      wasOutsidePolyhouse = true;
+      if (biosecuritySanitized) {
+        biosecuritySanitized = false;
+        callbacks.onBiosecurityChange?.(false, false);
+      }
+    }
+
+    // Automatic biosecurity footbath pause when stepping back into polyhouse front entry
+    const nearEntryFootbath =
+      !ctx.isOpenFurrow &&
+      wasOutsidePolyhouse &&
+      Math.abs(actor.position.x) < 0.72 &&
+      actor.position.z > 3.15 &&
+      actor.position.z < 3.92 &&
+      phase === 'walking' &&
+      harvestStage !== 'to-warehouse';
+
+    if (nearEntryFootbath && footbathPauseRemaining <= 0) {
+      footbathPauseRemaining = FOOTBATH_PAUSE_SEC;
+      wasOutsidePolyhouse = false;
+      callbacks.onBiosecurityChange?.(false, true);
+    }
 
     // 1. Direct manual WASD / Arrow movement with full solid wall, bed, tank & locked-door collision
     const hasManualInput = Math.abs(ctx.manualMoveX) > 0.05 || Math.abs(ctx.manualMoveZ) > 0.05;
     if (hasManualInput && ctx.mode === 'manual') {
-      const moveSpeed = 2.1;
+      footbathPauseRemaining = 0;
+      const moveSpeed = 2.25;
       const len = Math.hypot(ctx.manualMoveX, ctx.manualMoveZ) || 1;
       const vx = (ctx.manualMoveX / len) * moveSpeed;
       const vz = (ctx.manualMoveZ / len) * moveSpeed;
       const rawX = actor.position.x + vx * dt;
       const rawZ = actor.position.z + vz * dt;
 
-      // Prevent tunneling across front/rear wall in a single step outside clear doorway widths
       let tryX = rawX;
       let tryZ = rawZ;
       if (!ctx.isOpenFurrow) {
@@ -1230,10 +1500,11 @@ export function buildCaretaker3D(params: {
       actor.position.z = resolved.z;
 
       facingAngle = Math.atan2(vx, vz);
-      if (currentTaskId !== 'idle' || harvestStage !== 'none') {
+      if (currentTaskId !== 'idle' || harvestStage !== 'none' || customWalkLabel) {
         currentTaskId = 'idle';
         harvestStage = 'none';
         justCompletedHarvest = false;
+        customWalkLabel = null;
         callbacks.onManualMove?.();
       }
       waypoints.length = 0;
@@ -1241,6 +1512,13 @@ export function buildCaretaker3D(params: {
       phase = 'idle';
       wpRing.visible = false;
       isMoving = movedDist > 0.002;
+    } else if (footbathPauseRemaining > 0) {
+      // Brief real biosecurity boot-sanitization pause at entry footbath
+      footbathPauseRemaining = Math.max(0, footbathPauseRemaining - dt);
+      if (footbathPauseRemaining === 0) {
+        biosecuritySanitized = true;
+        callbacks.onBiosecurityChange?.(true, false);
+      }
     } else if (phase === 'walking' && waypoints.length > 0) {
       const target = waypoints[0];
       const dx = target.x - actor.position.x;
@@ -1250,18 +1528,27 @@ export function buildCaretaker3D(params: {
         harvestStage === 'to-warehouse' ||
         harvestStage === 'returning' ||
         isInFpoOrRoadZone(actor.position.x, actor.position.z);
-      const walkSpeed = onOutdoorRoad
-        ? ctx.isPlaying
-          ? 2.65
-          : 0.9
-        : ctx.isPlaying
-          ? 1.55
-          : 0.7;
+      const emergencyMult = ctx.isEmergency ? 1.55 : 1.0;
+      const walkSpeed =
+        (onOutdoorRoad
+          ? ctx.isPlaying
+            ? 2.85
+            : 1.0
+          : ctx.isPlaying
+            ? 1.65
+            : 0.75) * emergencyMult;
 
-      if (dist < 0.14) {
+      if (dist < 0.16) {
         waypoints.shift();
         if (waypoints.length === 0) {
-          if (harvestStage === 'to-bed') {
+          if (customWalkLabel) {
+            const arrivedLabel = customWalkLabel;
+            customWalkLabel = null;
+            phase = 'idle';
+            workElapsed = 0;
+            wpRing.visible = false;
+            callbacks.onCustomWalkArrive?.(arrivedLabel);
+          } else if (harvestStage === 'to-bed') {
             harvestStage = 'picking';
             phase = 'working';
             workElapsed = 0;
@@ -1293,7 +1580,7 @@ export function buildCaretaker3D(params: {
         let diff = desiredAngle - facingAngle;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        facingAngle += diff * Math.min(1, dt * 8);
+        facingAngle += diff * Math.min(1, dt * 8.5);
         isMoving = true;
       }
     } else if (phase === 'working' && harvestStage === 'picking' && activeDef) {
@@ -1307,8 +1594,6 @@ export function buildCaretaker3D(params: {
       }
       workPct = THREE.MathUtils.clamp(workElapsed / PICK_DURATION, 0, 1);
       if (workPct >= 1) {
-        // Loaded full harvest crate! Now walk out through the front door, down the ramp,
-        // along the curved paved road, and directly into the FPO Cold-Storage Room.
         harvestStage = 'to-warehouse';
         phase = 'walking';
         workElapsed = 0;
@@ -1321,7 +1606,6 @@ export function buildCaretaker3D(params: {
         wpRing.visible = true;
       }
     } else if (phase === 'working' && harvestStage === 'storing') {
-      // Face left cold-room pallet rack inside the FPO Cold Storage while placing crate
       const rackFace = -Math.PI / 2;
       let diff = rackFace - facingAngle;
       while (diff > Math.PI) diff -= Math.PI * 2;
@@ -1333,7 +1617,6 @@ export function buildCaretaker3D(params: {
       }
       workPct = THREE.MathUtils.clamp(workElapsed / STORE_DURATION, 0, 1);
       if (workPct >= 1) {
-        // Deposit harvest crate into live FPO Cold Storage inventory & SCADA now!
         workElapsed = 0;
         harvestStage = 'returning';
         phase = 'walking';
@@ -1359,10 +1642,26 @@ export function buildCaretaker3D(params: {
       workPct = THREE.MathUtils.clamp(workElapsed / activeDef.durationSec, 0, 1);
       if (workPct >= 1) {
         const doneId = activeDef.id;
+        if (doneId === 'footbath') {
+          biosecuritySanitized = true;
+          wasOutsidePolyhouse = false;
+          callbacks.onBiosecurityChange?.(true, false);
+        }
         phase = 'idle';
         workElapsed = 0;
         currentTaskId = 'idle';
         callbacks.onTaskComplete(doneId);
+      }
+    }
+
+    // Track real walked distance telemetry
+    const stepMoved = Math.hypot(actor.position.x - prevPosX, actor.position.z - prevPosZ);
+    if (stepMoved > 0.0005) {
+      distAccumM += stepMoved;
+      if (distAccumM >= 1.0) {
+        const emit = Math.floor(distAccumM);
+        distAccumM -= emit;
+        callbacks.onDistanceDelta?.(emit);
       }
     }
 
@@ -1376,23 +1675,41 @@ export function buildCaretaker3D(params: {
       wpRing.scale.set(pulse, pulse, 1);
     }
 
-    // 3. Articulated body & tool animation kinematics
+    // 3. Articulated body, crouch/reach-high IK posture & tool animation kinematics
     hideAllTools();
     crateGroup.position.set(0, 0.22, 0.32);
 
     const carryingHarvestCrate = harvestStage === 'to-warehouse';
-    if (isMoving) {
-      const strideRate = carryingHarvestCrate || harvestStage === 'returning' ? 11.2 : 9.5;
+    const atFootbath = footbathPauseRemaining > 0;
+
+    if (atFootbath) {
+      // Stepping boots cleanly onto disinfectant mat
+      const stepOsc = Math.sin(ctx.elapsed * 8.5);
+      leftLeg.hip.rotation.x = Math.max(0, stepOsc) * 0.32;
+      rightLeg.hip.rotation.x = Math.max(0, -stepOsc) * 0.32;
+      leftLeg.knee.rotation.x = Math.max(0, stepOsc) * 0.42;
+      rightLeg.knee.rotation.x = Math.max(0, -stepOsc) * 0.42;
+      leftArm.shoulder.rotation.x = -0.18;
+      rightArm.shoulder.rotation.x = -0.18;
+      torsoPivot.position.y = 0.8;
+      torsoPivot.rotation.x = 0.14;
+      headPivot.rotation.x = 0.32;
+      headPivot.rotation.y = 0;
+    } else if (isMoving) {
+      const strideRate =
+        (carryingHarvestCrate || harvestStage === 'returning' ? 11.2 : 9.6) *
+        (ctx.isEmergency ? 1.38 : 1.0);
       walkCycle += dt * strideRate;
-      const swing = Math.sin(walkCycle) * 0.56;
+      const swingAmp = ctx.isEmergency ? 0.72 : 0.56;
+      const swing = Math.sin(walkCycle) * swingAmp;
       leftLeg.hip.rotation.x = swing;
       rightLeg.hip.rotation.x = -swing;
-      leftLeg.knee.rotation.x = Math.max(0, -swing * 0.65);
-      rightLeg.knee.rotation.x = Math.max(0, swing * 0.65);
+      leftLeg.knee.rotation.x = Math.max(0, -swing * 0.68);
+      rightLeg.knee.rotation.x = Math.max(0, swing * 0.68);
 
       if (carryingHarvestCrate) {
-        // Carry full ripe tomato crate securely in front of chest with both hands along the paved road!
         crateGroup.visible = true;
+        cropCrate.setLoaded(true);
         crateGroup.position.set(0, 0.23 + Math.abs(Math.sin(walkCycle)) * 0.018, 0.33);
         leftArm.shoulder.rotation.x = -0.92;
         rightArm.shoulder.rotation.x = -0.92;
@@ -1400,23 +1717,23 @@ export function buildCaretaker3D(params: {
         rightArm.elbow.rotation.x = -0.45;
         torsoPivot.rotation.x = 0.08;
       } else {
-        leftArm.shoulder.rotation.x = -swing * 0.65;
-        rightArm.shoulder.rotation.x = swing * 0.65;
-        leftArm.elbow.rotation.x = -0.25;
-        rightArm.elbow.rotation.x = -0.25;
-        torsoPivot.rotation.x = 0.06;
+        leftArm.shoulder.rotation.x = -swing * (ctx.isEmergency ? 0.88 : 0.65);
+        rightArm.shoulder.rotation.x = swing * (ctx.isEmergency ? 0.88 : 0.65);
+        leftArm.elbow.rotation.x = ctx.isEmergency ? -0.82 : -0.25;
+        rightArm.elbow.rotation.x = ctx.isEmergency ? -0.82 : -0.25;
+        torsoPivot.rotation.x = ctx.isEmergency ? 0.16 : 0.06;
       }
 
-      torsoPivot.position.y = 0.8 + Math.abs(Math.sin(walkCycle)) * 0.032;
+      torsoPivot.position.y = 0.8 + Math.abs(Math.sin(walkCycle)) * (ctx.isEmergency ? 0.044 : 0.032);
       headPivot.rotation.x = 0;
       headPivot.rotation.y = Math.sin(walkCycle * 0.5) * 0.06;
     } else if (phase === 'working' && harvestStage === 'storing') {
-      // Lean forward inside FPO Cold Room and smoothly set the tomato crate onto the storage pallet rack
       leftLeg.hip.rotation.x = THREE.MathUtils.damp(leftLeg.hip.rotation.x, 0, 8, dt);
       rightLeg.hip.rotation.x = THREE.MathUtils.damp(rightLeg.hip.rotation.x, 0, 8, dt);
       leftLeg.knee.rotation.x = THREE.MathUtils.damp(leftLeg.knee.rotation.x, 0, 8, dt);
       rightLeg.knee.rotation.x = THREE.MathUtils.damp(rightLeg.knee.rotation.x, 0, 8, dt);
       crateGroup.visible = workPct < 0.88;
+      cropCrate.setLoaded(true);
       const reach = Math.sin(Math.min(1, workPct * 1.25) * Math.PI * 0.5);
       crateGroup.position.set(0, 0.24 - reach * 0.06, 0.32 + reach * 0.14);
       leftArm.shoulder.rotation.x = -0.92 - reach * 0.28;
@@ -1428,36 +1745,53 @@ export function buildCaretaker3D(params: {
       headPivot.rotation.x = 0.2;
       headPivot.rotation.y = 0;
     } else if (phase === 'working' && activeDef) {
-      // Relax legs & lean slightly toward task
-      leftLeg.hip.rotation.x = THREE.MathUtils.damp(leftLeg.hip.rotation.x, 0, 8, dt);
-      rightLeg.hip.rotation.x = THREE.MathUtils.damp(rightLeg.hip.rotation.x, 0, 8, dt);
-      leftLeg.knee.rotation.x = THREE.MathUtils.damp(leftLeg.knee.rotation.x, 0, 8, dt);
-      rightLeg.knee.rotation.x = THREE.MathUtils.damp(rightLeg.knee.rotation.x, 0, 8, dt);
-      torsoPivot.position.y = 0.8 + Math.sin(ctx.elapsed * 2.5) * 0.012;
-      torsoPivot.rotation.x = 0.12;
-      headPivot.rotation.x = 0.18;
+      const posture = activeDef.posture;
+      const isCrouch = posture === 'crouch';
+      const isReachHigh = posture === 'reach-high';
+
+      // Articulated IK-style crouch/kneel vs reach-high posture (#6)
+      const targetHip = isCrouch ? -0.42 : 0;
+      const targetKnee = isCrouch ? 0.62 : 0;
+      const targetTorsoY = isCrouch ? 0.64 : 0.8;
+      const targetTorsoLean = isCrouch ? 0.34 : isReachHigh ? -0.04 : 0.12;
+      const targetHeadPitch = isCrouch ? 0.26 : isReachHigh ? -0.22 : 0.15;
+
+      leftLeg.hip.rotation.x = THREE.MathUtils.damp(leftLeg.hip.rotation.x, targetHip, 7, dt);
+      rightLeg.hip.rotation.x = THREE.MathUtils.damp(rightLeg.hip.rotation.x, targetHip * 0.85, 7, dt);
+      leftLeg.knee.rotation.x = THREE.MathUtils.damp(leftLeg.knee.rotation.x, targetKnee, 7, dt);
+      rightLeg.knee.rotation.x = THREE.MathUtils.damp(rightLeg.knee.rotation.x, targetKnee * 0.9, 7, dt);
+      torsoPivot.position.y =
+        THREE.MathUtils.damp(torsoPivot.position.y, targetTorsoY, 7, dt) +
+        Math.sin(ctx.elapsed * 2.5) * 0.01;
+      torsoPivot.rotation.x = THREE.MathUtils.damp(torsoPivot.rotation.x, targetTorsoLean, 7, dt);
+      headPivot.rotation.x = THREE.MathUtils.damp(headPivot.rotation.x, targetHeadPitch, 7, dt);
       headPivot.rotation.y = Math.sin(ctx.elapsed * 2.2) * 0.18;
 
       if (activeDef.tool === 'tablet') {
         tabletGroup.visible = true;
-        leftArm.shoulder.rotation.x = -0.82;
+        leftArm.shoulder.rotation.x = isReachHigh ? -1.05 : -0.82;
         leftArm.elbow.rotation.x = -0.68;
-        rightArm.shoulder.rotation.x = -0.78 + Math.sin(ctx.elapsed * 4.5) * 0.09;
-        rightArm.elbow.rotation.x = -0.65;
+        rightArm.shoulder.rotation.x =
+          (isReachHigh ? -1.38 : -0.78) + Math.sin(ctx.elapsed * 4.5) * 0.12;
+        rightArm.elbow.rotation.x = isReachHigh ? -0.32 : -0.65;
       } else if (activeDef.tool === 'shears') {
         shearsGroup.visible = true;
-        leftArm.shoulder.rotation.x = -0.75;
+        activeParticleKind = ctx.isPlaying ? 'leaf' : 'none';
+        leftArm.shoulder.rotation.x = isReachHigh ? -1.15 : -0.75;
         leftArm.elbow.rotation.x = -0.35;
-        rightArm.shoulder.rotation.x = -0.95 + Math.sin(ctx.elapsed * 3.8) * 0.18;
-        rightArm.elbow.rotation.x = -0.4;
+        rightArm.shoulder.rotation.x =
+          (isReachHigh ? -1.42 : -0.95) + Math.sin(ctx.elapsed * 3.8) * 0.2;
+        rightArm.elbow.rotation.x = -0.35;
         const snip = Math.sin(ctx.elapsed * 12) * 0.28;
         shearPivotA.rotation.z = snip;
         shearPivotB.rotation.z = -snip;
       } else if (activeDef.tool === 'sprayer') {
         sprayerGroup.visible = true;
+        activeParticleKind = ctx.isPlaying ? 'mist' : 'none';
         leftArm.shoulder.rotation.x = -0.5;
         leftArm.elbow.rotation.x = -0.55;
-        rightArm.shoulder.rotation.x = -0.88 + Math.sin(ctx.elapsed * 2.8) * 0.22;
+        rightArm.shoulder.rotation.x =
+          (isReachHigh ? -1.25 : -0.88) + Math.sin(ctx.elapsed * 2.8) * 0.22;
         rightArm.elbow.rotation.x = -0.3;
         for (let i = 0; i < sprayMists.length; i++) {
           const p = (ctx.elapsed * 2.4 + i * 0.33) % 1;
@@ -1467,18 +1801,20 @@ export function buildCaretaker3D(params: {
         }
       } else if (activeDef.tool === 'wrench') {
         wrenchGroup.visible = true;
-        leftArm.shoulder.rotation.x = -0.4;
+        activeParticleKind = ctx.isPlaying ? 'water' : 'none';
+        leftArm.shoulder.rotation.x = -0.45;
         leftArm.elbow.rotation.x = -0.45;
-        rightArm.shoulder.rotation.x = -0.9 + Math.sin(ctx.elapsed * 5.2) * 0.25;
+        rightArm.shoulder.rotation.x = -0.92 + Math.sin(ctx.elapsed * 5.2) * 0.25;
         rightArm.elbow.rotation.x = -0.38;
-        wrenchGroup.rotation.z = Math.sin(ctx.elapsed * 6.5) * 0.45;
+        wrenchGroup.rotation.z = Math.sin(ctx.elapsed * 6.5) * 0.48;
       } else if (activeDef.tool === 'crate') {
         crateGroup.visible = true;
+        cropCrate.setLoaded(true);
         leftArm.shoulder.rotation.x = -0.92;
         leftArm.elbow.rotation.x = -0.42;
         rightArm.shoulder.rotation.x = -0.92;
         rightArm.elbow.rotation.x = -0.42;
-        torsoPivot.position.y = 0.78 + Math.sin(ctx.elapsed * 3.0) * 0.025;
+        torsoPivot.position.y = (isCrouch ? 0.64 : 0.78) + Math.sin(ctx.elapsed * 3.0) * 0.022;
       }
     } else {
       // Calm idle breathing stance
@@ -1491,12 +1827,23 @@ export function buildCaretaker3D(params: {
       leftArm.elbow.rotation.x = -0.15;
       rightArm.elbow.rotation.x = -0.15;
       torsoPivot.rotation.x = THREE.MathUtils.damp(torsoPivot.rotation.x, 0, 6, dt);
-      torsoPivot.position.y = 0.8 + Math.sin(ctx.elapsed * 1.9) * 0.014;
-      headPivot.rotation.x = 0;
+      torsoPivot.position.y =
+        THREE.MathUtils.damp(torsoPivot.position.y, 0.8, 6, dt) + Math.sin(ctx.elapsed * 1.9) * 0.012;
+      headPivot.rotation.x = THREE.MathUtils.damp(headPivot.rotation.x, 0, 6, dt);
       headPivot.rotation.y = Math.sin(ctx.elapsed * 0.9) * 0.14;
     }
 
-    drawBadge(activeDef, ctx.mode, workPct, phase, blockedByLockedDoor, harvestStage);
+    drawBadge(
+      activeDef,
+      ctx.mode,
+      workPct,
+      phase,
+      blockedByLockedDoor,
+      harvestStage,
+      ctx.isEmergency,
+      atFootbath,
+      customWalkLabel,
+    );
 
     const roundedPct = Math.round(workPct * 20) / 20;
     if (phase !== lastReportedPhase || roundedPct !== lastReportedPct) {
@@ -1510,6 +1857,13 @@ export function buildCaretaker3D(params: {
     group: root,
     getWorldPosition: (out: THREE.Vector3) => out.copy(actor.position),
     getFacingAngle: () => facingAngle,
+    getHarvestStage: () => harvestStage,
+    getActiveParticleKind: () => activeParticleKind,
+    setFirstPersonHideHead: (hide: boolean) => {
+      headPivot.visible = !hide;
+      badgeSprite.visible = !hide;
+    },
+    walkToPoint,
     forceTask,
     update,
   };

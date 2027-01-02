@@ -64,6 +64,8 @@ export interface PackhouseWarehouseRig {
     isPlaying: boolean,
     actorPos?: THREE.Vector3 | null,
     walkCamPos?: THREE.Vector3 | null,
+    coworkerPos?: THREE.Vector3 | null,
+    extraActors?: THREE.Vector3[] | null,
   ) => void;
 }
 
@@ -174,30 +176,6 @@ function createFactorySignTexture(
   return tex;
 }
 
-function createTruckLiveryTexture(
-  disposables: Array<{ dispose: () => void }>,
-): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 192;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#f1f5f9';
-  ctx.fillRect(0, 0, 512, 192);
-  ctx.fillStyle = '#0f766e';
-  ctx.fillRect(0, 118, 512, 74);
-  ctx.fillStyle = '#0f292e';
-  ctx.font = 'bold 42px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('FPO COLD-CHAIN', 256, 76);
-  ctx.fillStyle = '#e2f9f5';
-  ctx.font = 'bold 24px monospace';
-  ctx.fillText('FRESH PRODUCE REEFER · 12°C', 256, 162);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  disposables.push(tex);
-  return tex;
-}
-
 function createZoneSignTexture(
   title: string,
   subtitle: string,
@@ -256,7 +234,6 @@ export function buildPackhouseWarehouse(params: {
   const wallTex = createRibbedPanelTexture('#d0dad5', '#9aa7a2', 16, anisotropy, disposables);
   const roofTex = createRibbedPanelTexture('#33434d', '#1f2b32', 18, anisotropy, disposables);
   const pvTex = createSolarRoofTexture(anisotropy, disposables);
-  const truckTex = createTruckLiveryTexture(disposables);
 
   const wallMat = new THREE.MeshStandardMaterial({
     map: wallTex,
@@ -1056,47 +1033,7 @@ export function buildPackhouseWarehouse(params: {
     wh.add(rg);
   }
 
-  // Heavy-Duty Electric Forklift parked deep in the Central Cold-Room Aisle
-  const forklift = new THREE.Group();
-  forklift.position.set(WH_COLD_DOOR_LOCAL_X, FLOOR_Y, -4.6);
-  forklift.rotation.y = Math.PI * 0.1;
-  const fkBodyGeo = new THREE.BoxGeometry(1.05, 0.72, 1.55);
-  const fkCabPostGeo = new THREE.BoxGeometry(0.06, 1.15, 0.06);
-  const fkRoofGeo = new THREE.BoxGeometry(1.02, 0.06, 1.12);
-  const fkWheelGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.18, 12);
-  const fkMastGeo = new THREE.BoxGeometry(0.09, 2.35, 0.12);
-  const fkForkGeo = new THREE.BoxGeometry(0.11, 0.05, 1.15);
-  const fkBody = new THREE.Mesh(fkBodyGeo, safetyYellowMat);
-  fkBody.position.set(0, 0.56, -0.12);
-  fkBody.castShadow = true;
-  forklift.add(fkBody);
-  for (const [cx, cz] of [[-0.45, -0.62], [0.45, -0.62], [-0.45, 0.36], [0.45, 0.36]]) {
-    const cp = new THREE.Mesh(fkCabPostGeo, trimMat);
-    cp.position.set(cx, 1.48, cz);
-    forklift.add(cp);
-  }
-  const fkRoof = new THREE.Mesh(fkRoofGeo, trimMat);
-  fkRoof.position.set(0, 2.05, -0.13);
-  forklift.add(fkRoof);
-  for (const [wx, wz] of [[-0.56, -0.6], [0.56, -0.6], [-0.56, 0.44], [0.56, 0.44]]) {
-    const w = new THREE.Mesh(fkWheelGeo, rubberMat);
-    w.rotation.z = Math.PI / 2;
-    w.position.set(wx, 0.24, wz);
-    forklift.add(w);
-  }
-  for (const mx of [-0.28, 0.28]) {
-    const m = new THREE.Mesh(fkMastGeo, trimMat);
-    m.position.set(mx, 1.25, 0.72);
-    const f = new THREE.Mesh(fkForkGeo, steelMat);
-    f.position.set(mx, 0.28, 1.26);
-    forklift.add(m, f);
-  }
-  const fkPallet = new THREE.Mesh(palletGeo, woodMat);
-  fkPallet.position.set(0, 0.34, 1.32);
-  const fkCrate = new THREE.Mesh(crateGeo, crateTealMat);
-  fkCrate.position.set(0, 0.55, 1.32);
-  forklift.add(fkPallet, fkCrate);
-  wh.add(forklift);
+  // Note: Active high-graphics indoor FPO Electric Counterbalance Forklift is driven by transportVehicles3D.ts
 
   // 4 Industrial Ceiling Dual-Fan Evaporator Units + Frosted Coil Fin Banks + Condensate Drip Pans & PVC Drains
   const evapBoxGeo = new THREE.BoxGeometry(2.45, 0.64, 0.58);
@@ -1339,12 +1276,12 @@ export function buildPackhouseWarehouse(params: {
     wh.add(tower, led);
   }
 
-  // 6 Outbound Dispatch Staging Pallets aligned behind Loading Bays #1 & #2 (plenty of walk room!)
+  // 6 Outbound Dispatch Staging Pallets centered between Bay #1 (x=4.6) & Bay #2 (x=9.2) forklift lanes
   for (let p = 0; p < 6; p++) {
-    const sx = 4.6 + (p % 3) * 2.15;
-    const sz = p < 3 ? 4.8 : 6.9;
+    const sx = 6.15 + (p % 2) * 1.35;
+    const sz = 4.6 + Math.floor(p / 2) * 1.65;
     const pal = new THREE.Mesh(palletGeo, woodMat);
-    pal.scale.set(1.45, 1, 1.45);
+    pal.scale.set(1.32, 1, 1.32);
     pal.position.set(sx, FLOOR_Y + 0.05, sz);
     const cr = new THREE.Mesh(crateGeo, crateTealMat);
     cr.position.set(sx, FLOOR_Y + 0.26, sz);
@@ -1429,64 +1366,7 @@ export function buildPackhouseWarehouse(params: {
   const copperHeader = new THREE.Mesh(copperHeaderGeo, copperMat);
   wh.add(copperHeader);
 
-  // Parked Refrigerated FPO Produce Truck backed cleanly against Loading Bay #2 dock bumpers
-  const truck = new THREE.Group();
-  truck.position.set(WH_BAY2_LOCAL_X, 0.0, frontZ + 2.65);
-  const trBoxGeo = new THREE.BoxGeometry(2.15, 2.35, 4.2);
-  const trSideMat = new THREE.MeshStandardMaterial({
-    map: truckTex,
-    roughness: 0.42,
-    metalness: 0.12,
-  });
-  const trBox = new THREE.Mesh(trBoxGeo, [
-    trSideMat,
-    trSideMat,
-    whitePaintMat,
-    whitePaintMat,
-    whitePaintMat,
-    whitePaintMat,
-  ]);
-  trBox.position.set(0, 2.02, -0.4);
-  trBox.castShadow = true;
-  const trCabGeo = new THREE.BoxGeometry(2.0, 1.68, 1.68);
-  const trCab = new THREE.Mesh(trCabGeo, whitePaintMat);
-  trCab.position.set(0, 1.62, 2.6);
-  trCab.castShadow = true;
-  const trWindGeo = new THREE.BoxGeometry(1.78, 0.72, 0.08);
-  const trWindMat = new THREE.MeshPhysicalMaterial({
-    color: 0x1e293b,
-    roughness: 0.12,
-    metalness: 0.6,
-  });
-  const trWind = new THREE.Mesh(trWindGeo, trWindMat);
-  trWind.position.set(0, 1.94, 3.42);
-  const trChassisGeo = new THREE.BoxGeometry(1.94, 0.28, 5.5);
-  const trChassis = new THREE.Mesh(trChassisGeo, trimMat);
-  trChassis.position.set(0, 0.74, 0.58);
-  const trWheelGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.26, 14);
-  for (const [wx, wz] of [[-1.04, -1.6], [1.04, -1.6], [-1.04, 2.45], [1.04, 2.45]]) {
-    const w = new THREE.Mesh(trWheelGeo, rubberMat);
-    w.rotation.z = Math.PI / 2;
-    w.position.set(wx, 0.46, wz);
-    truck.add(w);
-  }
-  const reeferGeo = new THREE.BoxGeometry(1.12, 0.48, 0.65);
-  const reefer = new THREE.Mesh(reeferGeo, trimMat);
-  reefer.position.set(0, 3.22, 1.42);
-
-  const reeferBeaconGeo = new THREE.SphereGeometry(0.068, 10, 8);
-  const reeferBeaconMat = new THREE.MeshBasicMaterial({ color: 0x34d399 });
-  const reeferBeacon = new THREE.Mesh(reeferBeaconGeo, reeferBeaconMat);
-  reeferBeacon.position.set(0.44, 3.34, 1.76);
-  const cabLampGeo = new THREE.BoxGeometry(0.24, 0.11, 0.06);
-  const cabLampMat = new THREE.MeshBasicMaterial({ color: 0xfde68a });
-  const leftLamp = new THREE.Mesh(cabLampGeo, cabLampMat);
-  leftLamp.position.set(-0.7, 1.08, 3.44);
-  const rightLamp = new THREE.Mesh(cabLampGeo, cabLampMat);
-  rightLamp.position.set(0.7, 1.08, 3.44);
-
-  truck.add(trBox, trCab, trWind, trChassis, reefer, reeferBeacon, leftLamp, rightLamp);
-  wh.add(truck);
+  // Note: Active high-graphics FPO Cold-Chain Reefer Truck & Farm Shuttle are managed by transportVehicles3D.ts
 
   // Continuous Paved Farm-to-FPO Access Road linking Polyhouse Front Door -> FPO Cold-Room Blast Door
   const pavedRoad = buildPavedFarmToFpoRoad({ anisotropy, disposables });
@@ -1549,12 +1429,6 @@ export function buildPackhouseWarehouse(params: {
     crateGeo,
     tomGeo,
     palletGeo,
-    fkBodyGeo,
-    fkCabPostGeo,
-    fkRoofGeo,
-    fkWheelGeo,
-    fkMastGeo,
-    fkForkGeo,
     evapBoxGeo,
     evapBladeGeo,
     evapRingGeo,
@@ -1582,24 +1456,12 @@ export function buildPackhouseWarehouse(params: {
     condGrilleGeo,
     condBladeGeo,
     copperHeaderGeo,
-    trBoxGeo,
-    trSideMat,
-    trCabGeo,
-    trWindGeo,
-    trWindMat,
-    trChassisGeo,
-    trWheelGeo,
-    reeferGeo,
     dockHousingGeo,
     dockLensGeo,
     dockLensMat,
     dockPoolTex,
     dockPoolGeo,
     dockPoolMat,
-    reeferBeaconGeo,
-    reeferBeaconMat,
-    cabLampGeo,
-    cabLampMat,
     trDeckGeo,
     trWheelSmallGeo,
     barcodeTex,
@@ -1868,6 +1730,8 @@ export function buildPackhouseWarehouse(params: {
     worldZ: number,
     actorPos?: THREE.Vector3 | null,
     walkCamPos?: THREE.Vector3 | null,
+    coworkerPos?: THREE.Vector3 | null,
+    extraActors?: THREE.Vector3[] | null,
   ): number => {
     let best = 999;
     if (actorPos) {
@@ -1875,6 +1739,15 @@ export function buildPackhouseWarehouse(params: {
     }
     if (walkCamPos) {
       best = Math.min(best, Math.hypot(walkCamPos.x - worldX, walkCamPos.z - worldZ));
+    }
+    if (coworkerPos) {
+      best = Math.min(best, Math.hypot(coworkerPos.x - worldX, coworkerPos.z - worldZ));
+    }
+    if (extraActors) {
+      for (let i = 0; i < extraActors.length; i++) {
+        const ep = extraActors[i];
+        best = Math.min(best, Math.hypot(ep.x - worldX, ep.z - worldZ));
+      }
     }
     return best;
   };
@@ -1887,6 +1760,8 @@ export function buildPackhouseWarehouse(params: {
     isPlaying: boolean,
     actorPos?: THREE.Vector3 | null,
     walkCamPos?: THREE.Vector3 | null,
+    coworkerPos?: THREE.Vector3 | null,
+    extraActors?: THREE.Vector3[] | null,
   ) => {
     const dt = Math.min(0.05, Math.max(0.001, delta));
     const activeModel = state.activeModelId ?? 'polyhouse-drip';
@@ -1933,7 +1808,8 @@ export function buildPackhouseWarehouse(params: {
         wantOpen = false;
       } else {
         const [wx, wz, trigRadius] = doorAnchors[id];
-        wantOpen = distToAnyActor(wx, wz, actorPos, walkCamPos) < trigRadius;
+        wantOpen =
+          distToAnyActor(wx, wz, actorPos, walkCamPos, coworkerPos, extraActors) < trigRadius;
       }
       doorTargetOpen[id] = wantOpen;
       doorOpenFracs[id] = THREE.MathUtils.damp(doorOpenFracs[id], wantOpen ? 1 : 0, 5.8, dt);
@@ -1959,16 +1835,6 @@ export function buildPackhouseWarehouse(params: {
     // 5) Internal Cold-Chamber Sliding Pass-Through Door slides smoothly along Z (+2.75m)
     internalDoorSlideGroup.position.z =
       WH_INTERNAL_DOOR_LOCAL_Z + doorOpenFracs['internal-partition'] * 2.75;
-
-    // Reefer refrigeration status beacon pulses emerald when on-target, amber on thermal alert
-    const tempAlert =
-      (profile.chillThresholdC > 0 && state.chamberTempC < profile.chillThresholdC - 0.5) ||
-      state.chamberTempC > profile.warmRiskTempC;
-    const beaconPulse = 0.65 + 0.35 * Math.sin(elapsed * (tempAlert ? 6.0 : 2.6));
-    reeferBeaconMat.color
-      .setHex(tempAlert ? 0xf59e0b : 0x34d399)
-      .multiplyScalar(isDay ? 0.85 : 1.0 + beaconPulse * 0.4);
-    cabLampMat.color.setHex(isDay ? 0x94a3b8 : 0xfef08a);
 
     if (isPlaying) {
       const spin = delta * (4.8 + state.coolingLoadKw * 5.0);

@@ -34,6 +34,10 @@ export const FARM_MODEL_PRESETS: FarmModelPreset[] = [
     defaultMode: 'polyhouse',
     defaultPulse: false,
     defaultClimateProfile: 'balanced',
+    defaultSeason: 'spring',
+    defaultWeather: 'clear',
+    defaultSolarHour: 10.0,
+    photoperiodLabel: '14h Light · 10:00 Spring',
     growingMediumLabel: 'Silty-Loam Raised Beds',
     climateSweetSpot: '22–26°C · 0.8–1.2 kPa VPD',
     fertigationSummary: 'Inline Drip · EC 1.6–2.5 dS/m · pH 6.0',
@@ -60,6 +64,10 @@ export const FARM_MODEL_PRESETS: FarmModelPreset[] = [
     defaultMode: 'polyhouse',
     defaultPulse: true,
     defaultClimateProfile: 'cool-dry',
+    defaultSeason: 'winter',
+    defaultWeather: 'clear',
+    defaultSolarHour: 7.5,
+    photoperiodLabel: '11.5h Short-Day · 07:30 Winter',
     growingMediumLabel: 'Elevated Buffered Coco-Peat Slabs',
     climateSweetSpot: '18–22°C Day / 12°C Night · 0.6–0.9 kPa',
     fertigationSummary: 'Pulse Arrow-Stakes · Low EC 1.0–1.5 dS/m · pH 5.7',
@@ -86,7 +94,11 @@ export const FARM_MODEL_PRESETS: FarmModelPreset[] = [
     defaultSoilType: 'sandy-loam',
     defaultMode: 'polyhouse',
     defaultPulse: false,
-    defaultClimateProfile: 'balanced',
+    defaultClimateProfile: 'cool-dry',
+    defaultSeason: 'spring',
+    defaultWeather: 'cloudy',
+    defaultSolarHour: 8.5,
+    photoperiodLabel: '16h LED Cycle · 08:30 Spring',
     growingMediumLabel: 'Recirculating PVC NFT Gullies',
     climateSweetSpot: '18–24°C · 0.7–1.0 kPa VPD',
     fertigationSummary: 'Closed Nutrient Film · EC 1.2–1.8 dS/m · pH 5.8',
@@ -113,6 +125,10 @@ export const FARM_MODEL_PRESETS: FarmModelPreset[] = [
     defaultMode: 'soil',
     defaultPulse: false,
     defaultClimateProfile: 'balanced',
+    defaultSeason: 'summer',
+    defaultWeather: 'clear',
+    defaultSolarHour: 13.0,
+    photoperiodLabel: '13.5h Sun · 13:00 Summer',
     growingMediumLabel: 'Silver-Black Mulched Clay-Loam',
     climateSweetSpot: '22–28°C · 0.8–1.2 kPa VPD',
     fertigationSummary: 'Subsurface Drip Tape · EC 1.6–2.3 dS/m · pH 6.2',
@@ -656,7 +672,7 @@ export function getScientificDiagnosis(
     ? ` [${selectedPlant.cropName} Bed ${selectedPlant.bedIndex}-${selectedPlant.slotIndex}: gs ${selectedPlant.stomatalConductanceMmol} mmol/m²s, transp ${selectedPlant.leafTranspirationGhr} g/h, ${selectedPlant.qualityMetricValue}, ${selectedPlant.turgorStatus}]`
     : '';
 
-  const vpdDiag = classifyVpdStatus(physics.climate.vpdKpa);
+  const vpdDiag = classifyVpdStatus(physics.climate.vpdKpa, params.modelId);
   const stageEc = parseStageTargetEc(activeStage.targetEc);
   const ecDriftNote =
     physics.ecDsM < stageEc.min - 0.1

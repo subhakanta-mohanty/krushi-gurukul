@@ -12,6 +12,10 @@ import {
 } from '../types/classroom';
 import { WarehouseState } from '../simulation/postHarvestPhysics';
 import { computeAllSensorReadings } from '../data/agronomyData';
+import {
+  classifyCropClimateFit,
+  CROP_CLIMATE_ENVELOPES,
+} from '../simulation/cropCultivation';
 
 interface LiveBoardControlPopupProps {
   boardId: InteractiveBoardId;
@@ -37,6 +41,7 @@ interface LiveBoardControlPopupProps {
   onToggleGrowLight: () => void;
   onToggleHaf: () => void;
   onToggleCo2: () => void;
+  onApplyCropOptimalClimate?: () => void;
   onWarehousePatch?: (partial: Partial<WarehouseState>) => void;
   onWarehouseAutoSetup?: () => void;
   onHarvestLot?: () => void;
@@ -205,6 +210,7 @@ export function LiveBoardControlPopup({
   onToggleGrowLight,
   onToggleHaf,
   onToggleCo2,
+  onApplyCropOptimalClimate,
   onWarehousePatch,
   onWarehouseAutoSetup,
   onHarvestLot,
@@ -401,122 +407,154 @@ export function LiveBoardControlPopup({
       )}
 
       {/* 2. POLYHOUSE CLIMATE PLC */}
-      {boardId === 'climate-plc' && (
-        <div className="flex flex-col gap-2">
-          <div className="grid grid-cols-3 gap-1.5 font-mono text-[11px]">
-            <div className="rounded bg-[#0b1820] border border-light-outline-variant/50 px-2 py-1.5">
-              <div className="text-[9px] text-light-on-surface-variant">CANOPY AIR</div>
-              <div className="text-light-primary">{physics.climate.tempC.toFixed(1)}°C</div>
-              <div className="text-[9px] text-sky-300">{Math.round(physics.climate.rhPct)}% RH</div>
+      {boardId === 'climate-plc' && (() => {
+        const cropEnv = CROP_CLIMATE_ENVELOPES[simState.modelId];
+        const cropFit = classifyCropClimateFit(physics.climate, simState.modelId);
+        return (
+          <div className="flex flex-col gap-2">
+            <div className="rounded bg-[#0b1820] border border-light-outline-variant/50 px-2.5 py-1.5 flex items-center justify-between gap-2 font-mono text-[10px]">
+              <div className="min-w-0">
+                <div className="text-light-on-surface truncate">
+                  {cropEnv.cropShortLabel} · {cropEnv.seasonLabel} · {cropEnv.photoperiodHours}h Light
+                </div>
+                <div
+                  className={`truncate text-[9px] ${
+                    cropFit.status === 'Stress'
+                      ? 'text-accent'
+                      : cropFit.status === 'Watch'
+                        ? 'text-light-secondary'
+                        : 'text-light-primary'
+                  }`}
+                >
+                  {cropFit.summary}
+                </div>
+              </div>
+              {onApplyCropOptimalClimate && (
+                <button
+                  type="button"
+                  onClick={onApplyCropOptimalClimate}
+                  className="ui-btn ui-btn-subtle px-2 py-0.5 text-[10px] shrink-0"
+                >
+                  Sync
+                </button>
+              )}
             </div>
-            <div className="rounded bg-[#0b1820] border border-light-outline-variant/50 px-2 py-1.5">
-              <div className="text-[9px] text-light-on-surface-variant">VPD / CO₂</div>
-              <div className="text-sky-300">{physics.climate.vpdKpa.toFixed(2)} kPa</div>
-              <div className="text-[9px] text-emerald-300">
-                {Math.round(physics.climate.co2Ppm)} ppm
+
+            <div className="grid grid-cols-3 gap-1.5 font-mono text-[11px]">
+              <div className="rounded bg-[#0b1820] border border-light-outline-variant/50 px-2 py-1.5">
+                <div className="text-[9px] text-light-on-surface-variant">CANOPY AIR</div>
+                <div className="text-light-primary">{physics.climate.tempC.toFixed(1)}°C</div>
+                <div className="text-[9px] text-sky-300">{Math.round(physics.climate.rhPct)}% RH</div>
+              </div>
+              <div className="rounded bg-[#0b1820] border border-light-outline-variant/50 px-2 py-1.5">
+                <div className="text-[9px] text-light-on-surface-variant">VPD / CO₂</div>
+                <div className="text-sky-300">{physics.climate.vpdKpa.toFixed(2)} kPa</div>
+                <div className="text-[9px] text-emerald-300">
+                  {Math.round(physics.climate.co2Ppm)} ppm
+                </div>
+              </div>
+              <div className="rounded bg-[#0b1820] border border-light-outline-variant/50 px-2 py-1.5">
+                <div className="text-[9px] text-light-on-surface-variant">FERTIGATION</div>
+                <div className="text-amber-300">EC {physics.ecDsM.toFixed(2)}</div>
+                <div className="text-[9px] text-light-on-surface-variant">
+                  pH {physics.rootPh.toFixed(2)}
+                </div>
               </div>
             </div>
-            <div className="rounded bg-[#0b1820] border border-light-outline-variant/50 px-2 py-1.5">
-              <div className="text-[9px] text-light-on-surface-variant">FERTIGATION</div>
-              <div className="text-amber-300">EC {physics.ecDsM.toFixed(2)}</div>
-              <div className="text-[9px] text-light-on-surface-variant">
-                pH {physics.rootPh.toFixed(2)}
-              </div>
+
+            <MiniWaveformChart
+              samples={telemetryHistory}
+              getValue={(s) => s.tempC}
+              primaryColor="#34d399"
+              primaryLabel="Polyhouse Temp"
+              unit="°C"
+            />
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                aria-pressed={simState.autoClimate}
+                onClick={onToggleAutoClimate}
+                className={`ui-btn py-1.5 text-[11px] col-span-2 ${
+                  simState.autoClimate ? 'ui-btn-primary' : 'ui-btn-surface'
+                }`}
+              >
+                Auto Climate Loop: {simState.autoClimate ? 'ACTIVE' : 'MANUAL OVERRIDE'}
+              </button>
+              <button
+                type="button"
+                aria-pressed={physics.climate.ventOpen}
+                onClick={onToggleVent}
+                className={`ui-btn py-1 text-[11px] ${
+                  physics.climate.ventOpen ? 'ui-btn-amber' : 'ui-btn-surface'
+                }`}
+              >
+                Roof Vent: {physics.climate.ventOpen ? 'OPEN' : 'SHUT'}
+              </button>
+              <button
+                type="button"
+                aria-pressed={physics.climate.shadeActive}
+                onClick={onToggleShade}
+                className={`ui-btn py-1 text-[11px] ${
+                  physics.climate.shadeActive ? 'ui-btn-amber' : 'ui-btn-surface'
+                }`}
+              >
+                Shade Screen: {physics.climate.shadeActive ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                aria-pressed={physics.climate.fansActive}
+                onClick={onToggleFan}
+                className={`ui-btn py-1 text-[11px] ${
+                  physics.climate.fansActive ? 'ui-btn-amber' : 'ui-btn-surface'
+                }`}
+              >
+                Exhaust Fans: {physics.climate.fansActive ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                aria-pressed={physics.climate.foggerActive}
+                onClick={onToggleFogger}
+                className={`ui-btn py-1 text-[11px] ${
+                  physics.climate.foggerActive ? 'ui-btn-sky' : 'ui-btn-surface'
+                }`}
+              >
+                Mist Fogger: {physics.climate.foggerActive ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                aria-pressed={physics.climate.hafActive}
+                onClick={onToggleHaf}
+                className={`ui-btn py-1 text-[11px] ${
+                  physics.climate.hafActive ? 'ui-btn-primary' : 'ui-btn-surface'
+                }`}
+              >
+                HAF Fans: {physics.climate.hafActive ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                aria-pressed={physics.climate.co2DosingActive}
+                onClick={onToggleCo2}
+                className={`ui-btn py-1 text-[11px] ${
+                  physics.climate.co2DosingActive ? 'ui-btn-primary' : 'ui-btn-surface'
+                }`}
+              >
+                CO₂ Valve: {physics.climate.co2DosingActive ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                aria-pressed={simState.pulseIrrigation}
+                onClick={() => onTogglePulseIrrigation?.()}
+                className={`ui-btn py-1 text-[11px] col-span-2 ${
+                  simState.pulseIrrigation ? 'ui-btn-subtle' : 'ui-btn-surface'
+                }`}
+              >
+                Pulse Irrigation Mode: {simState.pulseIrrigation ? 'ON' : 'CONTINUOUS'}
+              </button>
             </div>
           </div>
-
-          <MiniWaveformChart
-            samples={telemetryHistory}
-            getValue={(s) => s.tempC}
-            primaryColor="#34d399"
-            primaryLabel="Polyhouse Temp"
-            unit="°C"
-          />
-
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              aria-pressed={simState.autoClimate}
-              onClick={onToggleAutoClimate}
-              className={`ui-btn py-1.5 text-[11px] col-span-2 ${
-                simState.autoClimate ? 'ui-btn-primary' : 'ui-btn-surface'
-              }`}
-            >
-              Auto Climate Loop: {simState.autoClimate ? 'ACTIVE' : 'MANUAL OVERRIDE'}
-            </button>
-            <button
-              type="button"
-              aria-pressed={physics.climate.ventOpen}
-              onClick={onToggleVent}
-              className={`ui-btn py-1 text-[11px] ${
-                physics.climate.ventOpen ? 'ui-btn-amber' : 'ui-btn-surface'
-              }`}
-            >
-              Roof Vent: {physics.climate.ventOpen ? 'OPEN' : 'SHUT'}
-            </button>
-            <button
-              type="button"
-              aria-pressed={physics.climate.shadeActive}
-              onClick={onToggleShade}
-              className={`ui-btn py-1 text-[11px] ${
-                physics.climate.shadeActive ? 'ui-btn-amber' : 'ui-btn-surface'
-              }`}
-            >
-              Shade Screen: {physics.climate.shadeActive ? 'ON' : 'OFF'}
-            </button>
-            <button
-              type="button"
-              aria-pressed={physics.climate.fansActive}
-              onClick={onToggleFan}
-              className={`ui-btn py-1 text-[11px] ${
-                physics.climate.fansActive ? 'ui-btn-amber' : 'ui-btn-surface'
-              }`}
-            >
-              Exhaust Fans: {physics.climate.fansActive ? 'ON' : 'OFF'}
-            </button>
-            <button
-              type="button"
-              aria-pressed={physics.climate.foggerActive}
-              onClick={onToggleFogger}
-              className={`ui-btn py-1 text-[11px] ${
-                physics.climate.foggerActive ? 'ui-btn-sky' : 'ui-btn-surface'
-              }`}
-            >
-              Mist Fogger: {physics.climate.foggerActive ? 'ON' : 'OFF'}
-            </button>
-            <button
-              type="button"
-              aria-pressed={physics.climate.hafActive}
-              onClick={onToggleHaf}
-              className={`ui-btn py-1 text-[11px] ${
-                physics.climate.hafActive ? 'ui-btn-primary' : 'ui-btn-surface'
-              }`}
-            >
-              HAF Fans: {physics.climate.hafActive ? 'ON' : 'OFF'}
-            </button>
-            <button
-              type="button"
-              aria-pressed={physics.climate.co2DosingActive}
-              onClick={onToggleCo2}
-              className={`ui-btn py-1 text-[11px] ${
-                physics.climate.co2DosingActive ? 'ui-btn-primary' : 'ui-btn-surface'
-              }`}
-            >
-              CO₂ Valve: {physics.climate.co2DosingActive ? 'ON' : 'OFF'}
-            </button>
-            <button
-              type="button"
-              aria-pressed={simState.pulseIrrigation}
-              onClick={() => onTogglePulseIrrigation?.()}
-              className={`ui-btn py-1 text-[11px] col-span-2 ${
-                simState.pulseIrrigation ? 'ui-btn-subtle' : 'ui-btn-surface'
-              }`}
-            >
-              Pulse Irrigation Mode: {simState.pulseIrrigation ? 'ON' : 'CONTINUOUS'}
-            </button>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* 3. MEGA FPO COLD-CHAIN SCADA & 5-DOOR CONTROL */}
       {boardId === 'fpo-scada' && warehouseState && (

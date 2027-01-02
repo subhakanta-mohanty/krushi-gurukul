@@ -8,6 +8,7 @@ import {
   SoilTypeId,
 } from '../types/classroom';
 import {
+  CROP_CLIMATE_ENVELOPES,
   CULTIVATION_PLANS,
   computePhotosynthesisUmol,
   computePolyhouseClimate,
@@ -385,6 +386,7 @@ export function createInitialPhysics(
   const matricKpa = isNft ? -4.5 : computeMatricPotentialKpa(initialLoam, profile);
   const irrigationActive = dripMode !== 'off';
 
+  const cropEnv = CROP_CLIMATE_ENVELOPES[modelId] ?? CROP_CLIMATE_ENVELOPES['polyhouse-drip'];
   const effectiveState: SimulationState = initialState
     ? { ...initialState, soilType, modelId, dripMode }
     : {
@@ -398,10 +400,10 @@ export function createInitialPhysics(
         fertigationMode: 'auto',
         targetEc: 1.8,
         climateMode: 'diurnal',
-        seasonId: 'summer',
-        weatherId: 'clear',
-        climateProfileId: 'balanced',
-        solarHourOffset: 9.5,
+        seasonId: cropEnv.defaultSeason,
+        weatherId: cropEnv.defaultWeather,
+        climateProfileId: cropEnv.defaultClimateProfile,
+        solarHourOffset: cropEnv.defaultSolarHour,
         autoClimate: true,
         ventOverride: false,
         shadeOverride: false,

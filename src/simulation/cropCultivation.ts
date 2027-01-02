@@ -4,6 +4,7 @@ import {
   CultivationStagePlan,
   FarmModelId,
   PolyhouseClimateState,
+  SeasonId,
   SimulationState,
   WeatherId,
 } from '../types/classroom';
@@ -395,13 +396,208 @@ export function parseStageTargetEc(targetEc: string): {
   };
 }
 
-export function classifyVpdStatus(vpdKpa: number): {
+export interface CropClimateEnvelope {
+  modelId: FarmModelId;
+  cropShortLabel: string;
+  defaultSeason: SeasonId;
+  defaultWeather: WeatherId;
+  defaultClimateProfile: ClimateProfileId;
+  defaultSolarHour: number;
+  seasonLabel: string;
+  photoperiodHours: number;
+  ledWindow: readonly [number, number];
+  co2Window: readonly [number, number];
+  dayTempRange: readonly [number, number];
+  nightTempRange: readonly [number, number];
+  rhRange: readonly [number, number];
+  vpdRange: readonly [number, number];
+  dliRange: readonly [number, number];
+  ventTempC: number;
+  ventRhPct: number;
+  shadeWm2: number;
+  fanTempC: number;
+  fanWm2: number;
+  fogTempC: number;
+  fogRhPct: number;
+  ledParMin: number;
+  hafRhPct: number;
+  nightBlanketBelowC: number;
+  rationale: string;
+}
+
+export const CROP_CLIMATE_ENVELOPES: Record<FarmModelId, CropClimateEnvelope> = {
+  'polyhouse-drip': {
+    modelId: 'polyhouse-drip',
+    cropShortLabel: 'Tomato',
+    defaultSeason: 'spring',
+    defaultWeather: 'clear',
+    defaultClimateProfile: 'balanced',
+    defaultSolarHour: 10.0,
+    seasonLabel: 'Spring · Mild Warm',
+    photoperiodHours: 14,
+    ledWindow: [6.0, 20.0],
+    co2Window: [6.5, 17.5],
+    dayTempRange: [22, 26],
+    nightTempRange: [16, 18],
+    rhRange: [60, 75],
+    vpdRange: [0.8, 1.25],
+    dliRange: [20, 26],
+    ventTempC: 25.0,
+    ventRhPct: 80,
+    shadeWm2: 560,
+    fanTempC: 27.5,
+    fanWm2: 520,
+    fogTempC: 28.5,
+    fogRhPct: 62,
+    ledParMin: 260,
+    hafRhPct: 72,
+    nightBlanketBelowC: 16.5,
+    rationale: '10:00 Spring sun · 22–26°C day / 16–18°C night · 14h light · 20–26 DLI for truss set',
+  },
+  'strawberry-cocopeat': {
+    modelId: 'strawberry-cocopeat',
+    cropShortLabel: 'Strawberry',
+    defaultSeason: 'winter',
+    defaultWeather: 'clear',
+    defaultClimateProfile: 'cool-dry',
+    defaultSolarHour: 7.5,
+    seasonLabel: 'Winter · Cool Rabi',
+    photoperiodHours: 11.5,
+    ledWindow: [6.5, 18.0],
+    co2Window: [7.0, 16.5],
+    dayTempRange: [18, 22],
+    nightTempRange: [10, 13],
+    rhRange: [60, 72],
+    vpdRange: [0.6, 0.95],
+    dliRange: [14, 18],
+    ventTempC: 21.5,
+    ventRhPct: 74,
+    shadeWm2: 430,
+    fanTempC: 23.5,
+    fanWm2: 420,
+    fogTempC: 25.5,
+    fogRhPct: 55,
+    ledParMin: 200,
+    hafRhPct: 62,
+    nightBlanketBelowC: 10.5,
+    rationale: '07:30 Winter morning · 18–22°C day / 10–13°C cool night DIF · 11.5h short-day Brix window',
+  },
+  'hydroponic-nft': {
+    modelId: 'hydroponic-nft',
+    cropShortLabel: 'NFT Lettuce',
+    defaultSeason: 'spring',
+    defaultWeather: 'cloudy',
+    defaultClimateProfile: 'cool-dry',
+    defaultSolarHour: 8.5,
+    seasonLabel: 'Spring · Diffused Cool',
+    photoperiodHours: 16,
+    ledWindow: [5.0, 21.0],
+    co2Window: [6.0, 19.0],
+    dayTempRange: [18, 22],
+    nightTempRange: [14, 16],
+    rhRange: [65, 78],
+    vpdRange: [0.65, 1.0],
+    dliRange: [14, 17],
+    ventTempC: 22.0,
+    ventRhPct: 78,
+    shadeWm2: 390,
+    fanTempC: 24.0,
+    fanWm2: 380,
+    fogTempC: 24.5,
+    fogRhPct: 68,
+    ledParMin: 230,
+    hafRhPct: 65,
+    nightBlanketBelowC: 13.5,
+    rationale: '08:30 Diffused spring sky · 18–22°C anti-bolting cap · 16h LED photoperiod · tipburn misting',
+  },
+  'open-furrow': {
+    modelId: 'open-furrow',
+    cropShortLabel: 'Bell Pepper',
+    defaultSeason: 'summer',
+    defaultWeather: 'clear',
+    defaultClimateProfile: 'balanced',
+    defaultSolarHour: 13.0,
+    seasonLabel: 'Summer · Warm Field',
+    photoperiodHours: 13.5,
+    ledWindow: [6.0, 19.5],
+    co2Window: [6.5, 17.5],
+    dayTempRange: [24, 28],
+    nightTempRange: [18, 20],
+    rhRange: [55, 75],
+    vpdRange: [0.8, 1.3],
+    dliRange: [22, 28],
+    ventTempC: 27.0,
+    ventRhPct: 82,
+    shadeWm2: 620,
+    fanTempC: 29.0,
+    fanWm2: 580,
+    fogTempC: 30.5,
+    fogRhPct: 58,
+    ledParMin: 250,
+    hafRhPct: 72,
+    nightBlanketBelowC: 18.0,
+    rationale: '13:00 Summer sun · 24–28°C warm Capsicum envelope · 22–28 DLI · silver-mulch root cooling',
+  },
+};
+
+export function classifyVpdStatus(
+  vpdKpa: number,
+  modelId?: FarmModelId,
+): {
   label: 'Optimal' | 'High VPD' | 'Humid Risk';
   tone: 'optimal' | 'warn' | 'humid';
 } {
-  if (vpdKpa > 1.45) return { label: 'High VPD', tone: 'warn' };
-  if (vpdKpa < 0.5) return { label: 'Humid Risk', tone: 'humid' };
+  const env = modelId ? CROP_CLIMATE_ENVELOPES[modelId] : null;
+  const maxVpd = env ? env.vpdRange[1] + 0.15 : 1.45;
+  const minVpd = env ? Math.max(0.4, env.vpdRange[0] - 0.12) : 0.5;
+  if (vpdKpa > maxVpd) return { label: 'High VPD', tone: 'warn' };
+  if (vpdKpa < minVpd) return { label: 'Humid Risk', tone: 'humid' };
   return { label: 'Optimal', tone: 'optimal' };
+}
+
+export function classifyCropClimateFit(
+  climate: PolyhouseClimateState,
+  modelId: FarmModelId,
+): {
+  status: 'Optimal' | 'Watch' | 'Stress';
+  summary: string;
+  targetTempLabel: string;
+} {
+  const env = CROP_CLIMATE_ENVELOPES[modelId];
+  const isDay = climate.solarElevationDeg > 2;
+  const [tMin, tMax] = isDay ? env.dayTempRange : env.nightTempRange;
+  const targetTempLabel = `${tMin}–${tMax}°C ${isDay ? 'day' : 'night'}`;
+  const vpd = classifyVpdStatus(climate.vpdKpa, modelId);
+
+  if (climate.tempC > tMax + 3.5) {
+    return {
+      status: 'Stress',
+      summary: `Too warm for ${env.cropShortLabel} (${climate.tempC}°C > ${tMax}°C)`,
+      targetTempLabel,
+    };
+  }
+  if (climate.tempC < tMin - 3.5) {
+    return {
+      status: 'Stress',
+      summary: `Too cold for ${env.cropShortLabel} (${climate.tempC}°C < ${tMin}°C)`,
+      targetTempLabel,
+    };
+  }
+  if (climate.tempC > tMax + 1.2 || climate.tempC < tMin - 1.2 || vpd.tone !== 'optimal') {
+    return {
+      status: 'Watch',
+      summary:
+        vpd.tone !== 'optimal'
+          ? `${vpd.label} for ${env.cropShortLabel} (target ${env.vpdRange[0]}–${env.vpdRange[1]} kPa)`
+          : `${climate.tempC > tMax ? 'Warm' : 'Cool'} drift vs ${targetTempLabel}`,
+      targetTempLabel,
+    };
+  }
+  return {
+    status: 'Optimal',
+    summary: `In ${env.cropShortLabel} sweet spot (${targetTempLabel})`,
+    targetTempLabel,
+  };
 }
 
 export function formatSolarClock(solarHour: number): string {
@@ -552,7 +748,29 @@ export function computePolyhouseClimate(
 
   const season = SEASON_PARAMS[state.seasonId ?? 'summer'];
   const weather = WEATHER_PARAMS[state.weatherId ?? 'clear'];
-  const profile = CLIMATE_PROFILES[state.climateProfileId ?? 'balanced'];
+  const cropEnv = CROP_CLIMATE_ENVELOPES[state.modelId] ?? CROP_CLIMATE_ENVELOPES['polyhouse-drip'];
+  const profileId = state.climateProfileId ?? cropEnv.defaultClimateProfile;
+
+  // Blend the selected crop's true physiological envelope with the chosen profile modifier
+  const profileTempBias =
+    profileId === 'propagation' ? 2.2 : profileId === 'cool-dry' ? -1.2 : 0;
+  const profileRhBias =
+    profileId === 'propagation' ? 8 : profileId === 'cool-dry' ? -5 : 0;
+  const profileShadeMult =
+    profileId === 'propagation' ? 0.8 : profileId === 'cool-dry' ? 1.05 : 1.0;
+
+  const effVentTempC = cropEnv.ventTempC + profileTempBias;
+  const effVentRhPct = Math.min(94, Math.max(66, cropEnv.ventRhPct + profileRhBias));
+  const effShadeWm2 = Math.round(cropEnv.shadeWm2 * profileShadeMult);
+  const effFanTempC = cropEnv.fanTempC + profileTempBias;
+  const effFanWm2 = Math.round(cropEnv.fanWm2 * profileShadeMult);
+  const effFogTempC = cropEnv.fogTempC + (profileId === 'propagation' ? -2.2 : profileId === 'cool-dry' ? 1.5 : 0);
+  const effFogRhPct = Math.min(84, Math.max(48, cropEnv.fogRhPct + profileRhBias));
+  const effLedParMin = cropEnv.ledParMin + (profileId === 'propagation' ? 25 : profileId === 'cool-dry' ? -15 : 0);
+  const effHafRhPct = Math.min(80, Math.max(54, cropEnv.hafRhPct + (profileId === 'cool-dry' ? -4 : 0)));
+  const effNightBlanketBelowC = cropEnv.nightBlanketBelowC + (profileId === 'propagation' ? 2.0 : profileId === 'cool-dry' ? -1.0 : 0);
+  const [ledStartHr, ledEndHr] = cropEnv.ledWindow;
+  const [co2StartHr, co2EndHr] = cropEnv.co2Window;
 
   const fallbackStation =
     REAL_WORLD_STATIONS.find((s) => s.id === state.stationId) ?? REAL_WORLD_STATIONS[0];
@@ -644,12 +862,12 @@ export function computePolyhouseClimate(
   const isOpenField = state.modelId === 'open-furrow';
   const isNightScreenWindow = solarElevationDeg <= 2.0;
 
-  // Automatic setpoints driven by selected commercial ClimateProfileId or manual actuator overrides
+  // Automatic setpoints driven by selected crop's physiological envelope + ClimateProfile modifier
   const shadeActive = isOpenField
     ? false
     : state.autoClimate
-      ? solarWm2 > profile.shadeWm2 ||
-        (isNightScreenWindow && outsideTempC < profile.nightBlanketBelowC)
+      ? solarWm2 > effShadeWm2 ||
+        (isNightScreenWindow && outsideTempC < effNightBlanketBelowC)
       : Boolean(state.shadeOverride);
 
   // Shade screen closed during night cold acts as an Aluminet energy thermal curtain
@@ -659,41 +877,41 @@ export function computePolyhouseClimate(
     ? true
     : state.autoClimate
       ? rainMmHr > 0
-        ? outsideTempC > profile.ventTempC + 2.5
-        : outsideTempC > profile.ventTempC ||
-          solarWm2 > profile.shadeWm2 * 0.62 ||
-          outsideRhPct > profile.ventRhPct
+        ? outsideTempC > effVentTempC + 2.5
+        : outsideTempC > effVentTempC ||
+          solarWm2 > effShadeWm2 * 0.64 ||
+          outsideRhPct > effVentRhPct
       : Boolean(state.ventOverride);
 
   const fansActive = isOpenField
     ? false
     : state.autoClimate
-      ? outsideTempC > profile.fanTempC || solarWm2 > profile.fanWm2
+      ? outsideTempC > effFanTempC || solarWm2 > effFanWm2
       : Boolean(state.fanOverride);
 
   const foggerActive = isOpenField
     ? false
     : state.autoClimate
-      ? outsideTempC > profile.fogTempC && outsideRhPct < profile.fogRhPct && lai > 0.6
+      ? outsideTempC > effFogTempC && outsideRhPct < effFogRhPct && lai > 0.6
       : Boolean(state.foggerOverride);
 
   const growLightActive = isOpenField
     ? false
     : state.autoClimate
-      ? outsidePar < profile.ledParMin && solarHour >= 5.5 && solarHour <= 21.5
+      ? outsidePar < effLedParMin && solarHour >= ledStartHr && solarHour <= ledEndHr
       : Boolean(state.growLightOverride);
 
   const hafActive = isOpenField
     ? false
     : state.autoClimate
-      ? !fansActive && (outsideRhPct > profile.hafRhPct || solarWm2 > 140 || thermalBlanketActive)
+      ? !fansActive && (outsideRhPct > effHafRhPct || solarWm2 > 140 || thermalBlanketActive)
       : Boolean(state.hafOverride);
 
-  // Commercial CO2 enrichment runs during photosynthetic daylight only when exhaust/vents are shut
+  // Commercial CO2 enrichment runs during crop-specific photosynthetic window when vents/fans are shut
   const co2DosingActive = isOpenField
     ? false
     : state.autoClimate
-      ? !ventOpen && !fansActive && solarHour >= 6.5 && solarHour <= 17.5 && lai > 0.5
+      ? !ventOpen && !fansActive && solarHour >= co2StartHr && solarHour <= co2EndHr && lai > 0.5
       : Boolean(state.co2Override);
 
   // Canopy-level Photosynthetically Active Radiation (PAR)
@@ -702,9 +920,9 @@ export function computePolyhouseClimate(
   const growLightPar = growLightActive ? 185 : 0;
   const parUmol = Math.round(outsidePar * glazingTrans * shadeTrans + growLightPar);
 
-  // Integrate Daily Light Integral (mol m-2 d-1) from 05:00 up to current solarHour
+  // Integrate Daily Light Integral (mol m-2 d-1) from crop photoperiod start up to current solarHour
   let dliMolSqM = 0;
-  const startHr = 5.0;
+  const startHr = Math.min(5.0, ledStartHr);
   const endHr = Math.max(startHr, solarHour);
   const stepHr = 0.5;
   for (let h = startHr; h < endHr; h += stepHr) {
@@ -712,13 +930,13 @@ export function computePolyhouseClimate(
     const sOutPar = sampleSolar.baseWm2 * weather.sunMult * 1.94;
     const sShade =
       !isOpenField &&
-      (state.autoClimate ? sampleSolar.baseWm2 * weather.sunMult > profile.shadeWm2 : Boolean(state.shadeOverride))
+      (state.autoClimate ? sampleSolar.baseWm2 * weather.sunMult > effShadeWm2 : Boolean(state.shadeOverride))
         ? 0.5
         : 1.0;
     const sLed =
       !isOpenField &&
       (state.autoClimate
-        ? sOutPar < profile.ledParMin && h >= 5.5 && h <= 21.5
+        ? sOutPar < effLedParMin && h >= ledStartHr && h <= ledEndHr
         : Boolean(state.growLightOverride))
         ? 185
         : 0;

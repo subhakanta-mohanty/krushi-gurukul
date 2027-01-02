@@ -15,15 +15,22 @@ import {
   RealWorldStation,
 } from './simulation/realWorldWeather';
 import {
-  CARETAKER_TASK_MAP,
+  CaretakerCameraMode,
   CaretakerMode,
   CaretakerState,
   CaretakerTaskId,
   createInitialCaretakerState,
+  getCaretakerTaskDef,
+  getEmergencyTask,
   pickNextAutoTask,
   PolyhouseDoorMode,
 } from './simulation/caretakerSystem';
 import { WarehousePanel } from './components/WarehousePanel';
+import {
+  FleetTelemetrySnapshot,
+  TransportVehicleId,
+} from './scene/transportVehicles3D';
+import type { FleetActionRequest } from './components/ClassroomViewport';
 import {
   applyAutoSetup,
   CROP_COLD_CHAIN_PROFILES,
@@ -59,7 +66,11 @@ import {
   INITIAL_QA_MESSAGES,
   getScientificDiagnosis,
 } from './data/agronomyData';
-import { CULTIVATION_PLANS, formatSolarClock } from './simulation/cropCultivation';
+import {
+  CROP_CLIMATE_ENVELOPES,
+  CULTIVATION_PLANS,
+  formatSolarClock,
+} from './simulation/cropCultivation';
 import {
   createInitialPhysics,
   rebasePhysicsForSoil,
@@ -147,10 +158,10 @@ const DEFAULT_SIM_STATE: SimulationState = {
   fertigationMode: 'auto',
   targetEc: 1.8,
   climateMode: 'diurnal',
-  seasonId: 'summer',
+  seasonId: 'spring',
   weatherId: 'clear',
   climateProfileId: 'balanced',
-  solarHourOffset: 9.5,
+  solarHourOffset: 10.0,
   autoClimate: true,
   ventOverride: false,
   shadeOverride: false,
@@ -439,6 +450,17 @@ export default function App() {
     preset: CameraPreset;
     seq: number;
   } | null>(null);
+  const [autoFleet, setAutoFleet] = useState(true);
+  const [fleetActionRequest, setFleetActionRequest] = useState<FleetActionRequest | null>(null);
+  const [fleetTelemetry, setFleetTelemetry] = useState<FleetTelemetrySnapshot>({
+    autoFleet: true,
+    forkliftStatus: 'Picking graded pallet at Bay #1',
+    forkliftPalletsMoved: 0,
+    shuttleStatus: 'Staging at Polyhouse Ramp',
+    shuttleTrips: 0,
+    reeferStatus: 'Docked at Bay #2 · Chilled Loading',
+    reeferDispatches: 0,
+  });
   const [liveWeather, setLiveWeather] = useState<LiveWeatherSnapshot | null>(null);
   const [weatherSyncStatus, setWeatherSyncStatus] = useState<'idle' | 'loading' | 'live' | 'error'>('idle');
   const [weatherError, setWeatherError] = useState<string | null>(null);
@@ -879,6 +901,7 @@ export default function App() {
       return;
     }
     const preset = FARM_MODEL_PRESETS.find((p) => p.id === modelId) ?? FARM_MODEL_PRESETS[0];
+    const cropEnv = CROP_CLIMATE_ENVELOPES[preset.id];
     const isStrawberry = preset.id === 'strawberry-cocopeat';
     const nextState: SimulationState = {
       ...simStateRef.current,
@@ -891,7 +914,12 @@ export default function App() {
       pulseIrrigation: Boolean(preset.defaultPulse),
       fertigationMode: 'auto',
       targetEc: isStrawberry ? 1.4 : preset.id === 'hydroponic-nft' ? 1.4 : 1.8,
-      climateProfileId: preset.defaultClimateProfile ?? 'balanced',
+      climateMode: 'diurnal',
+      seasonId: cropEnv.defaultSeason,
+      weatherId: cropEnv.defaultWeather,
+      climateProfileId: cropEnv.defaultClimateProfile,
+      solarHourOffset: cropEnv.defaultSolarHour,
+      useLiveWeather: false,
       autoClimate: true,
       ventOverride: false,
       shadeOverride: false,
@@ -903,6 +931,7 @@ export default function App() {
       isPlaying: true,
     };
     setSimState(nextState);
+    setWeatherSyncStatus('idle');
     setBaseline(null);
     setSelectedSensor(null);
     setSelectedPlant(null);
@@ -920,7 +949,37 @@ export default function App() {
     setActiveNav('labs');
   };
 
+  const handleApplyCropOptimalClimate = useCallback(() => {
+    const cur = simStateRef.current;
+    const cropEnv = CROP_CLIMATE_ENVELOPES[cur.modelId];
+    const curSimHours = physicsRef.current.simHours;
+    const targetOffset = (((cropEnv.defaultSolarHour - curSimHours) % 24) + 24) % 24;
+    const nextState: SimulationState = {
+      ...cur,
+      climateMode: 'diurnal',
+      seasonId: cropEnv.defaultSeason,
+      weatherId: cropEnv.defaultWeather,
+      climateProfileId: cropEnv.defaultClimateProfile,
+      solarHourOffset: Number(targetOffset.toFixed(2)),
+      useLiveWeather: false,
+      autoClimate: true,
+      ventOverride: false,
+      shadeOverride: false,
+      fanOverride: false,
+      foggerOverride: false,
+      growLightOverride: false,
+      hafOverride: false,
+      co2Override: false,
+    };
+    setSimState(nextState);
+    setWeatherSyncStatus('idle');
+    setPhysics((prev) =>
+      syncInstantFluxes(prev, nextState, activePresetRef.current.emittersPerSqM, null),
+    );
+  }, []);
+
   const handleResetLab = () => {
+    const cropEnv = CROP_CLIMATE_ENVELOPES[activePreset.id];
     const isStrawberry = activePreset.id === 'strawberry-cocopeat';
     const nextState: SimulationState = {
       ...simStateRef.current,
@@ -934,9 +993,11 @@ export default function App() {
       fertigationMode: 'auto',
       targetEc: isStrawberry ? 1.4 : activePreset.id === 'hydroponic-nft' ? 1.4 : 1.8,
       climateMode: 'diurnal',
-      weatherId: 'clear',
-      climateProfileId: activePreset.defaultClimateProfile ?? 'balanced',
-      solarHourOffset: 9.5,
+      seasonId: cropEnv.defaultSeason,
+      weatherId: cropEnv.defaultWeather,
+      climateProfileId: cropEnv.defaultClimateProfile,
+      solarHourOffset: cropEnv.defaultSolarHour,
+      useLiveWeather: false,
       autoClimate: true,
       ventOverride: false,
       shadeOverride: false,
@@ -951,6 +1012,7 @@ export default function App() {
       showRoots: true,
     };
     setSimState(nextState);
+    setWeatherSyncStatus('idle');
     setBaseline(null);
     setSelectedSensor(null);
     setSelectedPlant(null);
@@ -1151,19 +1213,27 @@ export default function App() {
         const curFault = scientificOverlaysRef.current.faultMode;
         const maintDone = curWh.maintenance.filter((t) => t.completed).length;
         const adv = computeAdvancedAgronomy(curPhys, curSim, curFault, maintDone);
-        const nextTask = pickNextAutoTask(curPhys, curSim, curWh, adv, curFault, 'idle');
+        const queuedNext = prev.taskQueue[0];
+        const restQueue = queuedNext ? prev.taskQueue.slice(1) : prev.taskQueue;
+        const nextTask =
+          queuedNext ?? pickNextAutoTask(curPhys, curSim, curWh, adv, curFault, 'idle');
+        const nextDef = getCaretakerTaskDef(nextTask, curSim.modelId);
         return {
           ...prev,
           mode,
           activeTaskId: nextTask,
+          taskQueue: restQueue,
           phase: 'walking',
           taskProgress: 0,
-          lastAction: `Auto duty resumed → ${CARETAKER_TASK_MAP.get(nextTask)?.label ?? nextTask}`,
+          customTargetLabel: null,
+          lastAction: `Auto duty resumed → ${nextDef.label}`,
         };
       }
       return {
         ...prev,
         mode,
+        isEmergency: mode === 'manual' ? false : prev.isEmergency,
+        emergencyReason: mode === 'manual' ? null : prev.emergencyReason,
         lastAction:
           mode === 'manual'
             ? 'Manual control enabled (WASD/Arrows or click task)'
@@ -1174,18 +1244,62 @@ export default function App() {
 
   const handleCaretakerDispatch = useCallback(
     (taskId: Exclude<CaretakerTaskId, 'idle'>) => {
-      const def = CARETAKER_TASK_MAP.get(taskId);
+      const def = getCaretakerTaskDef(taskId, simStateRef.current.modelId);
       setCaretakerState((prev) => ({
         ...prev,
         activeTaskId: taskId,
         phase: 'walking',
         taskProgress: 0,
+        customTargetLabel: null,
+        isEmergency: false,
+        emergencyReason: null,
         manualCommandSeq: prev.manualCommandSeq + 1,
-        lastAction: `Assigned: ${def?.label ?? taskId}`,
+        lastAction: `Assigned: ${def.label}`,
       }));
     },
     [],
   );
+
+  const handleCaretakerQueueTask = useCallback(
+    (taskId: Exclude<CaretakerTaskId, 'idle'>) => {
+      const def = getCaretakerTaskDef(taskId, simStateRef.current.modelId);
+      setCaretakerState((prev) => {
+        if (prev.activeTaskId === 'idle' && prev.phase === 'idle') {
+          return {
+            ...prev,
+            activeTaskId: taskId,
+            phase: 'walking',
+            taskProgress: 0,
+            customTargetLabel: null,
+            manualCommandSeq: prev.manualCommandSeq + 1,
+            lastAction: `Started queued task: ${def.label}`,
+          };
+        }
+        if (prev.taskQueue.length >= 6) return prev;
+        return {
+          ...prev,
+          taskQueue: [...prev.taskQueue, taskId],
+          lastAction: `Queued (${prev.taskQueue.length + 1}): ${def.shortLabel}`,
+        };
+      });
+    },
+    [],
+  );
+
+  const handleCaretakerRemoveQueued = useCallback((index: number) => {
+    setCaretakerState((prev) => ({
+      ...prev,
+      taskQueue: prev.taskQueue.filter((_, i) => i !== index),
+    }));
+  }, []);
+
+  const handleCaretakerClearQueue = useCallback(() => {
+    setCaretakerState((prev) => ({
+      ...prev,
+      taskQueue: [],
+      lastAction: 'Cleared pending task queue',
+    }));
+  }, []);
 
   const handleCaretakerStop = useCallback(() => {
     setCaretakerState((prev) => ({
@@ -1194,15 +1308,110 @@ export default function App() {
       activeTaskId: 'idle',
       phase: 'idle',
       taskProgress: 0,
+      customTargetLabel: null,
+      isEmergency: false,
+      emergencyReason: null,
       lastAction: 'Paused — waiting for command or WASD walk',
     }));
   }, []);
 
-  const handleCaretakerFollowToggle = useCallback((forced?: boolean) => {
+  const handleCaretakerCameraModeChange = useCallback((cameraMode: CaretakerCameraMode) => {
     setCaretakerState((prev) => ({
       ...prev,
-      followCamera: typeof forced === 'boolean' ? forced : !prev.followCamera,
+      cameraMode,
+      followCamera: cameraMode !== 'orbit',
     }));
+  }, []);
+
+  const handleCaretakerFollowToggle = useCallback((forced?: boolean) => {
+    setCaretakerState((prev) => {
+      let nextMode: CaretakerCameraMode;
+      if (typeof forced === 'boolean') {
+        nextMode = forced ? 'shoulder' : 'orbit';
+      } else {
+        // Cycle cleanly: orbit -> shoulder -> pov -> orbit
+        nextMode =
+          prev.cameraMode === 'orbit'
+            ? 'shoulder'
+            : prev.cameraMode === 'shoulder'
+              ? 'pov'
+              : 'orbit';
+      }
+      return {
+        ...prev,
+        cameraMode: nextMode,
+        followCamera: nextMode !== 'orbit',
+      };
+    });
+  }, []);
+
+  const handleCaretakerToggleClickDispatch = useCallback(() => {
+    setCaretakerState((prev) => ({
+      ...prev,
+      clickDispatchMode: !prev.clickDispatchMode,
+      lastAction: !prev.clickDispatchMode
+        ? '3D Click Dispatch ON — click any bed, board, or floor to send Ramesh'
+        : '3D Click Dispatch OFF',
+    }));
+  }, []);
+
+  const handleCaretakerToggleCoworker = useCallback(() => {
+    setCaretakerState((prev) => ({
+      ...prev,
+      fpoCoworkerEnabled: !prev.fpoCoworkerEnabled,
+      fpoCoworkerStatus: !prev.fpoCoworkerEnabled
+        ? 'Sorting & grading crates at FPO line'
+        : 'Off duty',
+    }));
+  }, []);
+
+  const handleCaretakerDistanceDelta = useCallback((meters: number) => {
+    setCaretakerState((prev) => ({
+      ...prev,
+      distanceWalkedM: prev.distanceWalkedM + meters,
+    }));
+  }, []);
+
+  const handleCaretakerBiosecurityChange = useCallback((sanitized: boolean, atFootbath: boolean) => {
+    setCaretakerState((prev) => ({
+      ...prev,
+      biosecuritySanitized: sanitized,
+      sanitizingAtFootbath: atFootbath,
+      lastAction: atFootbath
+        ? 'Biosecurity check: sanitizing boots at polyhouse entry footbath'
+        : sanitized && prev.sanitizingAtFootbath
+          ? 'Biosecurity footbath complete — clear for crop zone'
+          : prev.lastAction,
+    }));
+  }, []);
+
+  const handleCaretakerClickDispatchPoint = useCallback((label: string) => {
+    setCaretakerState((prev) => ({
+      ...prev,
+      mode: 'manual',
+      activeTaskId: 'idle',
+      phase: 'walking',
+      taskProgress: 0,
+      customTargetLabel: label,
+      isEmergency: false,
+      emergencyReason: null,
+      lastAction: `Click-dispatched → ${label}`,
+    }));
+  }, []);
+
+  const handleCaretakerCustomWalkArrive = useCallback((label: string) => {
+    setCaretakerState((prev) => ({
+      ...prev,
+      phase: 'idle',
+      customTargetLabel: null,
+      lastAction: `Arrived at ${label}`,
+    }));
+  }, []);
+
+  const handleCaretakerCoworkerStatus = useCallback((status: string) => {
+    setCaretakerState((prev) =>
+      prev.fpoCoworkerStatus === status ? prev : { ...prev, fpoCoworkerStatus: status },
+    );
   }, []);
 
   const handleCaretakerManualMove = useCallback(() => {
@@ -1211,18 +1420,48 @@ export default function App() {
       activeTaskId: 'idle',
       phase: 'idle',
       taskProgress: 0,
+      customTargetLabel: null,
+      isEmergency: false,
+      emergencyReason: null,
       lastAction: 'Walking manually (WASD / Arrow keys)',
     }));
   }, []);
 
+  // Automatic Emergency Priority Interrupt (#7): sprint immediately when a critical fault hits
+  useEffect(() => {
+    if (caretakerStateRef.current.mode !== 'auto') return;
+    const emerg = getEmergencyTask(
+      scientificOverlays.faultMode,
+      physicsRef.current,
+      simStateRef.current,
+      warehouseStateRef.current,
+    );
+    if (!emerg) return;
+    setCaretakerState((prev) => {
+      if (prev.mode !== 'auto') return prev;
+      if (prev.activeTaskId === emerg.taskId && prev.isEmergency) return prev;
+      return {
+        ...prev,
+        activeTaskId: emerg.taskId,
+        phase: 'walking',
+        taskProgress: 0,
+        isEmergency: true,
+        emergencyReason: emerg.reason,
+        manualCommandSeq: prev.manualCommandSeq + 1,
+        lastAction: `EMERGENCY SPRINT → ${emerg.reason}`,
+      };
+    });
+  }, [scientificOverlays.faultMode]);
+
   const handleCaretakerTaskComplete = useCallback(
     (taskId: Exclude<CaretakerTaskId, 'idle'>) => {
-      const def = CARETAKER_TASK_MAP.get(taskId);
       const curPhys = physicsRef.current;
       const curSim = simStateRef.current;
       const curWh = warehouseStateRef.current;
       const curFault = scientificOverlaysRef.current.faultMode;
-      let note = def?.effectSummary ?? 'Completed task';
+      const def = getCaretakerTaskDef(taskId, curSim.modelId);
+      let note = def.effectSummary;
+      let clearedFault = false;
 
       // Execute REAL system effects on every polyhouse, fertigation, IPM, climate & FPO subsystem
       if (taskId === 'footbath') {
@@ -1249,9 +1488,11 @@ export default function App() {
         if (curFault === 'clogged-emitter' || curFault === 'low-pressure') {
           setScientificOverlays((prev) => ({ ...prev, faultMode: 'none' }));
           note = 'Cleared line clog & restored manifold pressure';
+          clearedFault = true;
         } else if (curSim.dripMode === 'off' && curPhys.healthState === 'DRY STRESS') {
           handleDripModeChange('auto');
           note = 'Detected dry root-zone — switched drip back to AUTO';
+          clearedFault = true;
         }
       } else if (taskId === 'calibrate') {
         setWarehouseState((prev) => ({
@@ -1263,9 +1504,11 @@ export default function App() {
         if (curFault === 'high-ec-spike') {
           setScientificOverlays((prev) => ({ ...prev, faultMode: 'none' }));
           note = 'Corrected injector salt spike to target EC';
+          clearedFault = true;
         } else if (curPhys.ecDsM > 3.0) {
           handleFertigationModeChange('flush');
           note = `High EC (${curPhys.ecDsM.toFixed(1)}) — triggered pure-water salt flush`;
+          clearedFault = true;
         } else if (curSim.fertigationMode === 'flush' && curPhys.ecDsM <= 2.1) {
           handleFertigationModeChange('auto');
           note = 'EC normalized — restored stage-auto fertigation';
@@ -1287,9 +1530,31 @@ export default function App() {
         if (curFault === 'fan-failure') {
           setScientificOverlays((prev) => ({ ...prev, faultMode: 'none' }));
           note = 'Reset exhaust fan breaker & rinsed cooling pad';
+          clearedFault = true;
         } else if (!curSim.autoClimate && curPhys.climate.tempC > 31) {
           handleToggleAutoClimate();
           note = `Hot canopy (${curPhys.climate.tempC.toFixed(1)}°C) — engaged Auto Climate`;
+          clearedFault = true;
+        }
+      } else if (taskId === 'plc-round') {
+        if (!curSim.autoClimate) {
+          handleToggleAutoClimate();
+          note = 'Audited Climate PLC board — re-engaged Auto Climate setpoints';
+          clearedFault = true;
+        } else {
+          note = `Climate PLC OK · ${curPhys.climate.tempC.toFixed(1)}°C / VPD ${curPhys.climate.vpdKpa.toFixed(2)} kPa`;
+        }
+      } else if (taskId === 'fpo-cold-check') {
+        const cropCold = CROP_COLD_CHAIN_PROFILES[curSim.modelId];
+        const outOfBand =
+          (cropCold.chillThresholdC > 0 && curWh.targetTempC < cropCold.chillThresholdC) ||
+          curWh.targetTempC > cropCold.warmRiskTempC;
+        if (outOfBand) {
+          setWarehouseState((prev) => applyAutoSetup(prev));
+          note = `Tuned FPO Cold-Room SCADA to ${cropCold.idealTempC}°C / ${cropCold.idealRhPct}% RH`;
+          clearedFault = true;
+        } else {
+          note = `FPO SCADA verified · ${curWh.chamberTempC.toFixed(1)}°C · ${curWh.batches.length} lots sealed`;
         }
       } else if (taskId === 'harvest') {
         const cropName = activePresetRef.current.cropType.split('(')[0].trim();
@@ -1313,19 +1578,20 @@ export default function App() {
           }
           return harvested;
         });
-        note = `Harvested ${cropName} crate → FPO Cold Storage`;
+        note = `Hauled ${cropName} cart → FPO Cold Storage`;
       } else if (taskId === 'cistern-refill') {
         handleRefillCistern();
         note = 'Topped up rainwater cistern reserve';
+        if (curPhys.cisternLevelPct < 24) clearedFault = true;
       } else if (taskId === 'pollination') {
         if (!curSim.autoClimate && curPhys.climate.rhPct > 78 && !curSim.hafOverride) {
           handleToggleHaf();
-          note = `High RH (${Math.round(curPhys.climate.rhPct)}%) — started HAF fans for pollination`;
+          note = `High RH (${Math.round(curPhys.climate.rhPct)}%) — started HAF fans`;
         } else if (!curSim.autoClimate && curPhys.climate.parUmol < 140 && !curSim.growLightOverride) {
           handleToggleGrowLight();
           note = `Low PAR (${Math.round(curPhys.climate.parUmol)} µmol) — switched on grow LEDs`;
         } else {
-          note = `PAR ${Math.round(curPhys.climate.parUmol)} µmol · bumblebee hive active`;
+          note = `PAR ${Math.round(curPhys.climate.parUmol)} µmol · ${def.shortLabel} verified`;
         }
       } else if (taskId === 'weather-pond') {
         note = `Solar ${Math.round(curPhys.climate.solarWm2)} W/m² · rain ${curPhys.climate.rainMmHr.toFixed(1)} mm/h`;
@@ -1341,24 +1607,47 @@ export default function App() {
           {
             id: nextLogId,
             timeLabel,
-            taskLabel: def?.shortLabel ?? taskId,
+            taskLabel: def.shortLabel,
             note,
           },
           ...prev.logs,
         ].slice(0, 6);
+
+        const nextCrates = prev.cratesDelivered + (taskId === 'harvest' ? 4 : 0);
+        const nextFaults = prev.faultsCleared + (clearedFault || prev.isEmergency ? 1 : 0);
+
+        // Execute user-queued tasks first (in both Auto and Manual mode!)
+        if (prev.taskQueue.length > 0) {
+          const [queuedNext, ...restQueue] = prev.taskQueue;
+          return {
+            ...prev,
+            activeTaskId: queuedNext,
+            taskQueue: restQueue,
+            phase: 'walking',
+            taskProgress: 0,
+            isEmergency: false,
+            emergencyReason: null,
+            completedCount: prev.completedCount + 1,
+            cratesDelivered: nextCrates,
+            faultsCleared: nextFaults,
+            lastAction: note,
+            logs: nextLogs,
+          };
+        }
 
         if (prev.mode === 'auto') {
           const updatedMaint = curWh.maintenance.map((t) =>
             t.id === taskId ? { ...t, completed: true } : t,
           );
           const maintDone = updatedMaint.filter((t) => t.completed).length;
-          const adv = computeAdvancedAgronomy(curPhys, curSim, curFault, maintDone);
+          const nextFault = clearedFault ? 'none' : curFault;
+          const adv = computeAdvancedAgronomy(curPhys, curSim, nextFault, maintDone);
           const nextTask = pickNextAutoTask(
             curPhys,
             curSim,
             { ...curWh, maintenance: updatedMaint },
             adv,
-            curFault,
+            nextFault,
             taskId,
           );
           return {
@@ -1366,7 +1655,11 @@ export default function App() {
             activeTaskId: nextTask,
             phase: 'walking',
             taskProgress: 0,
+            isEmergency: false,
+            emergencyReason: null,
             completedCount: prev.completedCount + 1,
+            cratesDelivered: nextCrates,
+            faultsCleared: nextFaults,
             lastAction: note,
             logs: nextLogs,
           };
@@ -1376,7 +1669,11 @@ export default function App() {
           activeTaskId: 'idle',
           phase: 'idle',
           taskProgress: 0,
+          isEmergency: false,
+          emergencyReason: null,
           completedCount: prev.completedCount + 1,
+          cratesDelivered: nextCrates,
+          faultsCleared: nextFaults,
           lastAction: note,
           logs: nextLogs,
         };
@@ -1701,7 +1998,7 @@ export default function App() {
           cropName={activePreset.cropType.split('(')[0].trim()}
           brixDeg={liveAdvMetrics.brixDeg}
           berRiskPct={liveAdvMetrics.berRiskPct}
-          onHarvest={() =>
+          onHarvest={() => {
             setWarehouseState((prev) =>
               harvestTomatoBatch(
                 prev,
@@ -1711,13 +2008,21 @@ export default function App() {
                 liveAdvMetrics.berRiskPct,
                 simState.modelId,
               ),
-            )
-          }
-          onDispatch={(batchId) =>
+            );
+            setFleetActionRequest((prev) => ({
+              type: 'dispatch-shuttle',
+              seq: (prev?.seq ?? 0) + 1,
+            }));
+          }}
+          onDispatch={(batchId) => {
             setWarehouseState((prev) =>
               dispatchBatch(prev, batchId, Math.round(physics.daysAfterTransplant)),
-            )
-          }
+            );
+            setFleetActionRequest((prev) => ({
+              type: 'dispatch-reefer',
+              seq: (prev?.seq ?? 0) + 1,
+            }));
+          }}
           onToggleTask={(taskId) =>
             setWarehouseState((prev) => ({
               ...prev,
@@ -1756,6 +2061,27 @@ export default function App() {
           onFocusLoadingBay={() =>
             setCameraFocusRequest((prev) => ({
               preset: 'warehouse',
+              seq: (prev?.seq ?? 0) + 1,
+            }))
+          }
+          fleetTelemetry={{ ...fleetTelemetry, autoFleet }}
+          onDispatchShuttle={() =>
+            setFleetActionRequest((prev) => ({
+              type: 'dispatch-shuttle',
+              seq: (prev?.seq ?? 0) + 1,
+            }))
+          }
+          onDispatchReefer={() =>
+            setFleetActionRequest((prev) => ({
+              type: 'dispatch-reefer',
+              seq: (prev?.seq ?? 0) + 1,
+            }))
+          }
+          onToggleAutoFleet={() => setAutoFleet((v) => !v)}
+          onFocusVehicle={(vehicleId: TransportVehicleId) =>
+            setFleetActionRequest((prev) => ({
+              type: 'focus',
+              vehicleId,
               seq: (prev?.seq ?? 0) + 1,
             }))
           }
@@ -1823,11 +2149,20 @@ export default function App() {
       {companionTab !== 'guide' && (
         <CaretakerPanel
           caretaker={caretakerState}
+          modelId={simState.modelId}
+          solarHour={physics.climate.solarHour}
+          seasonId={simState.seasonId}
+          weatherId={simState.weatherId}
           onModeChange={handleCaretakerModeChange}
           onDoorModeChange={handleCaretakerDoorModeChange}
+          onCameraModeChange={handleCaretakerCameraModeChange}
           onDispatchTask={handleCaretakerDispatch}
+          onQueueTask={handleCaretakerQueueTask}
+          onRemoveQueued={handleCaretakerRemoveQueued}
+          onClearQueue={handleCaretakerClearQueue}
           onStopTask={handleCaretakerStop}
-          onToggleFollow={() => handleCaretakerFollowToggle()}
+          onToggleClickDispatch={handleCaretakerToggleClickDispatch}
+          onToggleFpoCoworker={handleCaretakerToggleCoworker}
         />
       )}
     </>
@@ -1944,8 +2279,10 @@ export default function App() {
               onTogglePlay={handleTogglePlay}
               onSpeedChange={handleSpeedChange}
               onClimateModeChange={handleClimateModeChange}
+              onSeasonChange={handleSeasonChange}
               onWeatherChange={handleWeatherChange}
               onClimateProfileChange={handleClimateProfileChange}
+              onApplyCropOptimalClimate={handleApplyCropOptimalClimate}
               onScrubSolarHour={handleScrubSolarHour}
               onAdvanceDays={handleAdvanceDays}
               onScrubCropDay={handleScrubCropDay}
@@ -1970,6 +2307,13 @@ export default function App() {
               onCaretakerTaskComplete={handleCaretakerTaskComplete}
               onCaretakerManualMove={handleCaretakerManualMove}
               onCaretakerFollowToggle={handleCaretakerFollowToggle}
+              onCaretakerDistanceDelta={handleCaretakerDistanceDelta}
+              onCaretakerBiosecurityChange={handleCaretakerBiosecurityChange}
+              onCaretakerCustomWalkArrive={handleCaretakerCustomWalkArrive}
+              onCaretakerClickDispatchTask={handleCaretakerDispatch}
+              onCaretakerClickDispatchPoint={handleCaretakerClickDispatchPoint}
+              onCaretakerCoworkerStatus={handleCaretakerCoworkerStatus}
+              onCaretakerToggleClickDispatch={handleCaretakerToggleClickDispatch}
               cameraFocusRequest={cameraFocusRequest}
               onSensorChange={setSelectedSensor}
               onPlantChange={setSelectedPlant}
@@ -1990,7 +2334,7 @@ export default function App() {
               onToggleShowSensors={() =>
                 setSimState((prev) => ({ ...prev, showSensors: !prev.showSensors }))
               }
-              onHarvestLot={() =>
+              onHarvestLot={() => {
                 setWarehouseState((prev) =>
                   harvestTomatoBatch(
                     prev,
@@ -2000,15 +2344,26 @@ export default function App() {
                     liveAdvMetrics.berRiskPct,
                     simState.modelId,
                   ),
-                )
-              }
-              onDispatchOldestLot={() =>
+                );
+                setFleetActionRequest((prev) => ({
+                  type: 'dispatch-shuttle',
+                  seq: (prev?.seq ?? 0) + 1,
+                }));
+              }}
+              onDispatchOldestLot={() => {
                 setWarehouseState((prev) => {
                   const oldest = prev.batches[0];
                   if (!oldest) return prev;
                   return dispatchBatch(prev, oldest.id, Math.round(physics.daysAfterTransplant));
-                })
-              }
+                });
+                setFleetActionRequest((prev) => ({
+                  type: 'dispatch-reefer',
+                  seq: (prev?.seq ?? 0) + 1,
+                }));
+              }}
+              fleetActionRequest={fleetActionRequest}
+              autoFleet={autoFleet}
+              onFleetTelemetry={setFleetTelemetry}
             />
 
             {isExpandedView || projectorMode ? (

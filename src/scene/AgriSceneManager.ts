@@ -105,6 +105,20 @@ import {
 } from './packhouseWarehouse3D';
 import { buildCaretaker3D, CaretakerRig, resolveWalkCollisions } from './caretaker3D';
 import {
+  buildCaretakerParticles3D,
+  buildElectricHarvestCart3D,
+  buildFpoCoworker3D,
+  CaretakerParticlesRig,
+  ElectricHarvestCartRig,
+  FpoCoworkerRig,
+} from './caretakerEnhancements3D';
+import {
+  buildTransportFleet3D,
+  FleetTelemetrySnapshot,
+  TransportFleetRig,
+  TransportVehicleId,
+} from './transportVehicles3D';
+import {
   getFarmActorGroundY,
   WH_COLD_DOOR_WORLD_X,
   WH_COLD_DOOR_WORLD_Z,
@@ -114,7 +128,12 @@ import {
   WH_WORLD_X,
   WH_WORLD_Z,
 } from './farmRoadPath';
-import { CaretakerMode, CaretakerTaskId, PolyhouseDoorMode } from '../simulation/caretakerSystem';
+import {
+  CaretakerCameraMode,
+  CaretakerMode,
+  CaretakerTaskId,
+  PolyhouseDoorMode,
+} from '../simulation/caretakerSystem';
 import { buildPolyhouseDoors3D, PolyhouseDoorsRig } from './polyhouseDoors3D';
 import { buildCelestialSunArc3D, CelestialSunArcRig } from './celestialSunArc3D';
 import {
@@ -531,6 +550,7 @@ export interface AgriSceneCallbacks {
   onPlantSelect?: (plant: PlantTelemetry | null) => void;
   onBoardSelect?: (boardId: InteractiveBoardId | null) => void;
   onFpoDoorChange?: (snapshot: FpoDoorSnapshot) => void;
+  onFleetTelemetry?: (telemetry: FleetTelemetrySnapshot) => void;
   onHoverHint?: (hint: string | null) => void;
   onContextError?: () => void;
 }
@@ -703,17 +723,38 @@ export class AgriSceneManager {
   private lastSoilOledSec = -1;
   private ceaEcologyRig: CeaEcologyRig | null = null;
   private caretakerRig: CaretakerRig | null = null;
+  private electricCartRig: ElectricHarvestCartRig | null = null;
+  private caretakerParticlesRig: CaretakerParticlesRig | null = null;
+  private fpoCoworkerRig: FpoCoworkerRig | null = null;
+  private transportFleetRig: TransportFleetRig | null = null;
+  private lastFleetSig = '';
+  private followVehicleId: TransportVehicleId | null = null;
+  private vehFocusScratch = new THREE.Vector3();
   private polyhouseDoorsRig: PolyhouseDoorsRig | null = null;
   private caretakerMode: CaretakerMode = 'auto';
   private caretakerDoorMode: PolyhouseDoorMode = 'auto';
   private caretakerTaskId: CaretakerTaskId = 'prune';
   private caretakerCommandSeq = 0;
+  private caretakerCameraMode: CaretakerCameraMode = 'orbit';
   private caretakerFollow = false;
+  private caretakerClickDispatch = false;
+  private caretakerIsEmergency = false;
+  private fpoCoworkerEnabled = true;
+  private lastCoworkerStatus = '';
+  private clickGroundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private clickHitPt = new THREE.Vector3();
+  private coworkerPosScratch = new THREE.Vector3();
   private pressedKeys = new Set<string>();
   private caretakerCallbacks: {
     onPhaseChange?: (phase: 'idle' | 'walking' | 'working', progress: number) => void;
     onTaskComplete?: (taskId: Exclude<CaretakerTaskId, 'idle'>) => void;
     onManualMove?: () => void;
+    onDistanceDelta?: (meters: number) => void;
+    onBiosecurityChange?: (sanitized: boolean, atFootbath: boolean) => void;
+    onCustomWalkArrive?: (label: string) => void;
+    onClickDispatchTask?: (taskId: Exclude<CaretakerTaskId, 'idle'>) => void;
+    onClickDispatchPoint?: (label: string) => void;
+    onCoworkerStatus?: (status: string) => void;
   } = {};
   private handleKeyDown = (e: KeyboardEvent) => {
     const tag = (e.target as HTMLElement | null)?.tagName;
@@ -975,6 +1016,7 @@ export class AgriSceneManager {
 
     this.controls.addEventListener('start', () => {
       this.camAnimating = false;
+      this.followVehicleId = null;
       if (this.skySunTrackActive) {
         this.skySunTrackActive = false;
         this.skyLiftOffset = Math.max(0, this.controls.target.y - 0.55);
@@ -1146,9 +1188,34 @@ export class AgriSceneManager {
           this.caretakerCallbacks.onTaskComplete?.(taskId),
         onManualMove: () =>
           this.caretakerCallbacks.onManualMove?.(),
+        onDistanceDelta: (meters) =>
+          this.caretakerCallbacks.onDistanceDelta?.(meters),
+        onBiosecurityChange: (sanitized, atFootbath) =>
+          this.caretakerCallbacks.onBiosecurityChange?.(sanitized, atFootbath),
+        onCustomWalkArrive: (label) =>
+          this.caretakerCallbacks.onCustomWalkArrive?.(label),
       },
     });
     this.rootGroup.add(this.caretakerRig.group);
+    this.electricCartRig = buildElectricHarvestCart3D({
+      disposables: this.disposables,
+    });
+    this.rootGroup.add(this.electricCartRig.group);
+    this.caretakerParticlesRig = buildCaretakerParticles3D({
+      disposables: this.disposables,
+    });
+    this.rootGroup.add(this.caretakerParticlesRig.group);
+    this.fpoCoworkerRig = buildFpoCoworker3D({
+      anisotropy: maxAniso,
+      disposables: this.disposables,
+    });
+    this.rootGroup.add(this.fpoCoworkerRig.group);
+    this.transportFleetRig = buildTransportFleet3D({
+      anisotropy: maxAniso,
+      disposables: this.disposables,
+      isSoftwareGl: this.isSoftwareGl,
+    });
+    this.rootGroup.add(this.transportFleetRig.group);
     this.cinematicRig = buildCinematicGraphicsRig({
       polyW: POLY_W,
       polyD: POLY_D,
@@ -5869,6 +5936,47 @@ export class AgriSceneManager {
     this.callbacks.onFpoDoorChange(snap);
   }
 
+  public dispatchFarmShuttle() {
+    this.transportFleetRig?.dispatchFarmShuttle();
+  }
+
+  public dispatchReeferTruck() {
+    this.transportFleetRig?.dispatchReeferTruck();
+  }
+
+  public setAutoFleet(enabled: boolean) {
+    this.transportFleetRig?.setAutoFleet(enabled);
+    if (this.transportFleetRig && this.callbacks.onFleetTelemetry) {
+      this.lastFleetSig = '';
+      this.callbacks.onFleetTelemetry(this.transportFleetRig.getTelemetry());
+    }
+  }
+
+  public focusVehicle(id: TransportVehicleId | null) {
+    this.followVehicleId = id;
+    if (!id || !this.transportFleetRig) return;
+    if (this.isWalkthrough) {
+      this.exitWalkthrough(false);
+    }
+    this.exitSkyTilt();
+    const pos = this.transportFleetRig.getVehiclePosition(id, this.vehFocusScratch);
+    const face = this.transportFleetRig.getVehicleFacing(id);
+    const fx = Math.sin(face);
+    const fz = Math.cos(face);
+    if (id === 'forklift') {
+      // Crisp close interior angle following the active indoor FPO forklift
+      this.camTargetLook.set(pos.x, pos.y + 1.05, pos.z);
+      this.camTargetPos.set(pos.x - fx * 3.8 + fz * 2.2, pos.y + 2.45, pos.z - fz * 3.8 - fx * 2.2);
+    } else if (id === 'farm-shuttle') {
+      this.camTargetLook.set(pos.x, pos.y + 1.1, pos.z);
+      this.camTargetPos.set(pos.x - fx * 6.2 + fz * 3.4, pos.y + 3.4, pos.z - fz * 6.2 - fx * 3.4);
+    } else {
+      this.camTargetLook.set(pos.x, pos.y + 1.65, pos.z);
+      this.camTargetPos.set(pos.x - fx * 9.5 + fz * 5.2, pos.y + 4.8, pos.z - fz * 9.5 - fx * 5.2);
+    }
+    this.camAnimating = true;
+  }
+
   public focusBoard(boardId: InteractiveBoardId) {
     if (this.isWalkthrough) {
       this.exitWalkthrough(false);
@@ -5978,6 +6086,7 @@ export class AgriSceneManager {
   }
 
   public setCameraPreset(preset: CameraPreset) {
+    this.followVehicleId = null;
     this.activeCameraPreset = preset;
     if (preset === 'walkthrough') {
       this.exitSkyTilt();
@@ -6432,6 +6541,85 @@ export class AgriSceneManager {
     this.updatePointer(e);
     this.raycaster.setFromCamera(this.pointer, this.camera);
     const hits = this.raycaster.intersectObjects(this.getActiveHitMeshes(), false);
+
+    // 0. 3D Click-to-Dispatch mode (or Shift+Click anywhere) sends Caretaker Ramesh right to the clicked board/bed/location!
+    if ((this.caretakerClickDispatch || e.shiftKey) && this.caretakerRig) {
+      if (hits.length > 0) {
+        const hitObj = hits[0].object;
+        const boardId = hitObj.userData.boardId as InteractiveBoardId | undefined;
+        if (boardId === 'climate-plc') {
+          this.caretakerCallbacks.onClickDispatchTask?.('plc-round');
+          return;
+        }
+        if (boardId === 'fpo-scada' || boardId === 'fpo-scale') {
+          this.caretakerCallbacks.onClickDispatchTask?.('fpo-cold-check');
+          return;
+        }
+        if (boardId === 'mcc-panel') {
+          this.caretakerCallbacks.onClickDispatchTask?.('drip-flush');
+          return;
+        }
+        if (boardId === 'lorawan-gateway') {
+          this.caretakerCallbacks.onClickDispatchTask?.('weather-pond');
+          return;
+        }
+        const pt = hits[0].point;
+        const label = hitObj.userData.plantId
+          ? 'Crop Bed Inspect'
+          : hitObj.userData.sensorId || hitObj.userData.horizonSensorId
+            ? 'Sensor Check'
+            : hitObj.userData.fpoDoorId
+              ? 'FPO Door Zone'
+              : 'Selected Spot';
+        this.caretakerRig.walkToPoint(
+          pt.x,
+          pt.z,
+          label,
+          this.simState.modelId === 'open-furrow',
+          this.caretakerDoorMode === 'closed',
+        );
+        this.caretakerCallbacks.onClickDispatchPoint?.(label);
+        return;
+      }
+
+      // Intersect ground plane (polyhouse y=0 or valley/FPO y=-1.05) for open click-to-walk anywhere!
+      this.clickGroundPlane.constant = 0;
+      const hitPoly = this.raycaster.ray.intersectPlane(this.clickGroundPlane, this.clickHitPt);
+      if (hitPoly && Math.abs(this.clickHitPt.x) <= 7.5 && Math.abs(this.clickHitPt.z) <= 6.2) {
+        const lbl =
+          Math.abs(this.clickHitPt.x) < POLY_W && Math.abs(this.clickHitPt.z) < POLY_D
+            ? 'Polyhouse Aisle'
+            : 'Farm Perimeter';
+        this.caretakerRig.walkToPoint(
+          this.clickHitPt.x,
+          this.clickHitPt.z,
+          lbl,
+          this.simState.modelId === 'open-furrow',
+          this.caretakerDoorMode === 'closed',
+        );
+        this.caretakerCallbacks.onClickDispatchPoint?.(lbl);
+        return;
+      }
+      this.clickGroundPlane.constant = 1.05;
+      const hitValley = this.raycaster.ray.intersectPlane(this.clickGroundPlane, this.clickHitPt);
+      if (hitValley && Math.abs(this.clickHitPt.x) < 55 && this.clickHitPt.z > -15 && this.clickHitPt.z < 60) {
+        const inFpo =
+          this.clickHitPt.x > WH_WORLD_X - WH_W / 2 - 2 &&
+          this.clickHitPt.x < WH_WORLD_X + WH_W / 2 + 2 &&
+          this.clickHitPt.z > WH_WORLD_Z - WH_D / 2 - 2 &&
+          this.clickHitPt.z < WH_WORLD_Z + WH_D / 2 + 6;
+        const lbl = inFpo ? 'FPO Complex' : 'Farm Road';
+        this.caretakerRig.walkToPoint(
+          this.clickHitPt.x,
+          this.clickHitPt.z,
+          lbl,
+          this.simState.modelId === 'open-furrow',
+          this.caretakerDoorMode === 'closed',
+        );
+        this.caretakerCallbacks.onClickDispatchPoint?.(lbl);
+        return;
+      }
+    }
 
     if (hits.length > 0) {
       const hitObj = hits[0].object;
@@ -7377,6 +7565,28 @@ export class AgriSceneManager {
       });
     }
 
+    // Update FPO Packhouse Co-Worker Sunita (#10)
+    let coworkerPosArg: THREE.Vector3 | null = null;
+    if (this.fpoCoworkerRig) {
+      this.fpoCoworkerRig.update({
+        delta,
+        elapsed,
+        enabled: this.fpoCoworkerEnabled,
+        isPlaying: this.simState.isPlaying,
+        modelId: this.simState.modelId,
+        batchCount: this.warehouseState.batches.length,
+      });
+      if (this.fpoCoworkerEnabled) {
+        this.fpoCoworkerRig.getWorldPosition(this.coworkerPosScratch);
+        coworkerPosArg = this.coworkerPosScratch;
+        const st = this.fpoCoworkerRig.getStatusText();
+        if (st !== this.lastCoworkerStatus) {
+          this.lastCoworkerStatus = st;
+          this.caretakerCallbacks.onCoworkerStatus?.(st);
+        }
+      }
+    }
+
     if (this.caretakerRig) {
       // In First-Person Walk-Through mode, WASD / Arrows move the user camera instead of Ramesh
       const mx = this.isWalkthrough
@@ -7399,9 +7609,42 @@ export class AgriSceneManager {
         manualMoveZ: mz,
         isOpenFurrow: this.simState.modelId === 'open-furrow',
         isPlaying: this.simState.isPlaying,
+        modelId: this.simState.modelId,
+        seasonId: this.simState.seasonId,
+        weatherId: this.simState.weatherId,
+        solarHour: this.physics.climate.solarHour,
+        isEmergency: this.caretakerIsEmergency,
       });
 
       this.caretakerRig.getWorldPosition(_vec3A);
+      const facing = this.caretakerRig.getFacingAngle();
+      const hStage = this.caretakerRig.getHarvestStage();
+
+      // Update Electric Polyhouse Harvest Cart (#5)
+      if (this.electricCartRig) {
+        this.electricCartRig.update({
+          delta,
+          elapsed,
+          caretakerPos: _vec3A,
+          caretakerFacing: facing,
+          haulingToFpo: hStage === 'to-warehouse',
+          returningFromFpo: hStage === 'returning',
+          storingAtFpo: hStage === 'storing',
+          modelId: this.simState.modelId,
+          isDuskOrNight: !this.lastIsDay,
+        });
+      }
+
+      // Update Zero-GC Caretaker Micro-Particles (#6)
+      if (this.caretakerParticlesRig) {
+        this.caretakerParticlesRig.update({
+          delta,
+          origin: _vec3A,
+          facingAngle: facing,
+          kind: this.caretakerRig.getActiveParticleKind(),
+        });
+      }
+
       if (this.polyhouseDoorsRig) {
         this.polyhouseDoorsRig.update(
           delta,
@@ -7413,31 +7656,114 @@ export class AgriSceneManager {
         );
       }
 
-      if (this.caretakerFollow && !this.camAnimating && !this.isWalkthrough) {
-        if (!this.hasLastCaretakerPos) {
-          this.lastCaretakerPos.copy(_vec3A);
-          this.hasLastCaretakerPos = true;
-          const lerpF = 1 - Math.exp(-3.6 * delta);
-          this.controls.target.x += (_vec3A.x - this.controls.target.x) * lerpF;
-          this.controls.target.y += (_vec3A.y + 0.85 - this.controls.target.y) * lerpF;
-          this.controls.target.z += (_vec3A.z - this.controls.target.z) * lerpF;
-        } else {
-          // Translate camera & orbit target smoothly by Ramesh's 3D motion delta (including ramp & road elevation!)
-          const moveX = _vec3A.x - this.lastCaretakerPos.x;
-          const moveY = _vec3A.y - this.lastCaretakerPos.y;
-          const moveZ = _vec3A.z - this.lastCaretakerPos.z;
-          this.controls.target.x += moveX;
-          this.controls.target.y += moveY;
-          this.controls.target.z += moveZ;
-          this.camera.position.x += moveX;
-          this.camera.position.y += moveY;
-          this.camera.position.z += moveZ;
-          this.lastCaretakerPos.copy(_vec3A);
-        }
+      // 3-Way Caretaker Camera Mode (#8): 'orbit' | 'shoulder' | 'pov'
+      const inPov = this.caretakerCameraMode === 'pov' && !this.isWalkthrough;
+      this.caretakerRig.setFirstPersonHideHead(inPov);
+
+      if (inPov && !this.camAnimating) {
+        const fx = Math.sin(facing);
+        const fz = Math.cos(facing);
+        const bob = Math.sin(elapsed * 8.0) * 0.014;
+        const eyeX = _vec3A.x + fx * 0.08;
+        const eyeY = _vec3A.y + 1.24 + bob;
+        const eyeZ = _vec3A.z + fz * 0.08;
+        const lerpF = 1 - Math.exp(-10.0 * delta);
+        this.camera.position.x += (eyeX - this.camera.position.x) * lerpF;
+        this.camera.position.y += (eyeY - this.camera.position.y) * lerpF;
+        this.camera.position.z += (eyeZ - this.camera.position.z) * lerpF;
+        const lookX = _vec3A.x + fx * 4.2;
+        const lookY = _vec3A.y + 1.06;
+        const lookZ = _vec3A.z + fz * 4.2;
+        this.controls.target.x += (lookX - this.controls.target.x) * lerpF;
+        this.controls.target.y += (lookY - this.controls.target.y) * lerpF;
+        this.controls.target.z += (lookZ - this.controls.target.z) * lerpF;
+        this.lastCaretakerPos.copy(_vec3A);
+        this.hasLastCaretakerPos = true;
+      } else if (this.caretakerCameraMode === 'shoulder' && !this.camAnimating && !this.isWalkthrough) {
+        const fx = Math.sin(facing);
+        const fz = Math.cos(facing);
+        const rx = fz;
+        const rz = -fx;
+        const desiredPosX = _vec3A.x - fx * 2.15 + rx * 0.36;
+        const desiredPosY = _vec3A.y + 1.62;
+        const desiredPosZ = _vec3A.z - fz * 2.15 + rz * 0.36;
+        const desiredLookX = _vec3A.x + fx * 1.15;
+        const desiredLookY = _vec3A.y + 0.96;
+        const desiredLookZ = _vec3A.z + fz * 1.15;
+        const posLerp = 1 - Math.exp(-4.2 * delta);
+        const lookLerp = 1 - Math.exp(-6.5 * delta);
+        this.camera.position.x += (desiredPosX - this.camera.position.x) * posLerp;
+        this.camera.position.y += (desiredPosY - this.camera.position.y) * posLerp;
+        this.camera.position.z += (desiredPosZ - this.camera.position.z) * posLerp;
+        this.controls.target.x += (desiredLookX - this.controls.target.x) * lookLerp;
+        this.controls.target.y += (desiredLookY - this.controls.target.y) * lookLerp;
+        this.controls.target.z += (desiredLookZ - this.controls.target.z) * lookLerp;
+        this.lastCaretakerPos.copy(_vec3A);
+        this.hasLastCaretakerPos = true;
       } else {
         this.hasLastCaretakerPos = false;
       }
 
+      // Update High-Graphics Transport Fleet (Indoor FPO Forklift + Farm Shuttle + Cold-Chain Reefer)
+      let fleetActors: THREE.Vector3[] | null = null;
+      if (this.transportFleetRig) {
+        this.transportFleetRig.update({
+          delta,
+          elapsed,
+          isPlaying: this.simState.isPlaying,
+          isDay: this.lastIsDay,
+          modelId: this.simState.modelId,
+          warehouseState: this.warehouseState,
+        });
+        fleetActors = this.transportFleetRig.getActorPositions();
+
+        if (this.callbacks.onFleetTelemetry) {
+          const ft = this.transportFleetRig.getTelemetry();
+          const sig = `${ft.autoFleet ? 1 : 0}|${ft.forkliftStatus}|${ft.forkliftPalletsMoved}|${ft.shuttleStatus}|${ft.shuttleTrips}|${ft.reeferStatus}|${ft.reeferDispatches}`;
+          if (sig !== this.lastFleetSig) {
+            this.lastFleetSig = sig;
+            this.callbacks.onFleetTelemetry(ft);
+          }
+        }
+
+        // Smooth vehicle chase camera when user focuses Forklift / Farm Shuttle / Reefer
+        if (this.followVehicleId && !this.camAnimating && !this.isWalkthrough) {
+          const vp = this.transportFleetRig.getVehiclePosition(
+            this.followVehicleId,
+            this.vehFocusScratch,
+          );
+          const vf = this.transportFleetRig.getVehicleFacing(this.followVehicleId);
+          const fx = Math.sin(vf);
+          const fz = Math.cos(vf);
+          const distBack =
+            this.followVehicleId === 'forklift'
+              ? 4.0
+              : this.followVehicleId === 'farm-shuttle'
+                ? 6.4
+                : 9.8;
+          const sideOff =
+            this.followVehicleId === 'forklift'
+              ? 2.2
+              : this.followVehicleId === 'farm-shuttle'
+                ? 3.4
+                : 5.2;
+          const camH =
+            this.followVehicleId === 'forklift'
+              ? 2.45
+              : this.followVehicleId === 'farm-shuttle'
+                ? 3.5
+                : 4.85;
+          const lookH = this.followVehicleId === 'reefer' ? 1.65 : 1.08;
+          const lerpF = 1 - Math.exp(-3.6 * delta);
+          this.camera.position.x += (vp.x - fx * distBack + fz * sideOff - this.camera.position.x) * lerpF;
+          this.camera.position.y += (vp.y + camH - this.camera.position.y) * lerpF;
+          this.camera.position.z += (vp.z - fz * distBack - fx * sideOff - this.camera.position.z) * lerpF;
+          this.controls.target.x += (vp.x - this.controls.target.x) * lerpF;
+          this.controls.target.y += (vp.y + lookH - this.controls.target.y) * lerpF;
+          this.controls.target.z += (vp.z - this.controls.target.z) * lerpF;
+        }
+      }
+
       if (this.warehouseRig) {
         this.warehouseRig.update(
           delta,
@@ -7447,10 +7773,24 @@ export class AgriSceneManager {
           this.simState.isPlaying,
           _vec3A,
           this.isWalkthrough ? this.camera.position : null,
+          coworkerPosArg,
+          fleetActors,
         );
         this.emitFpoDoorSnapshot();
       }
     } else {
+      let fleetActors: THREE.Vector3[] | null = null;
+      if (this.transportFleetRig) {
+        this.transportFleetRig.update({
+          delta,
+          elapsed,
+          isPlaying: this.simState.isPlaying,
+          isDay: this.lastIsDay,
+          modelId: this.simState.modelId,
+          warehouseState: this.warehouseState,
+        });
+        fleetActors = this.transportFleetRig.getActorPositions();
+      }
       if (this.polyhouseDoorsRig) {
         this.polyhouseDoorsRig.update(
           delta,
@@ -7470,6 +7810,8 @@ export class AgriSceneManager {
           this.simState.isPlaying,
           null,
           this.isWalkthrough ? this.camera.position : null,
+          coworkerPosArg,
+          fleetActors,
         );
         this.emitFpoDoorSnapshot();
       }
@@ -7787,6 +8129,12 @@ export class AgriSceneManager {
     onPhaseChange?: (phase: 'idle' | 'walking' | 'working', progress: number) => void;
     onTaskComplete?: (taskId: Exclude<CaretakerTaskId, 'idle'>) => void;
     onManualMove?: () => void;
+    onDistanceDelta?: (meters: number) => void;
+    onBiosecurityChange?: (sanitized: boolean, atFootbath: boolean) => void;
+    onCustomWalkArrive?: (label: string) => void;
+    onClickDispatchTask?: (taskId: Exclude<CaretakerTaskId, 'idle'>) => void;
+    onClickDispatchPoint?: (label: string) => void;
+    onCoworkerStatus?: (status: string) => void;
   }) {
     this.caretakerCallbacks = cbs;
   }
@@ -7797,27 +8145,46 @@ export class AgriSceneManager {
     follow: boolean,
     commandSeq = 0,
     doorMode: PolyhouseDoorMode = 'auto',
+    cameraMode?: CaretakerCameraMode,
+    clickDispatchMode = false,
+    isEmergency = false,
+    fpoCoworkerEnabled = true,
   ) {
-    const justEnabledFollow = follow && !this.caretakerFollow;
-    if (follow && this.isWalkthrough) {
+    const resolvedCamMode: CaretakerCameraMode =
+      cameraMode ?? (follow ? 'shoulder' : 'orbit');
+    const modeChanged = resolvedCamMode !== this.caretakerCameraMode;
+    if (resolvedCamMode !== 'orbit' && this.isWalkthrough) {
       this.exitWalkthrough(true);
     }
     this.caretakerMode = mode;
     this.caretakerTaskId = taskId;
-    this.caretakerFollow = follow;
+    this.caretakerCameraMode = resolvedCamMode;
+    this.caretakerFollow = resolvedCamMode !== 'orbit';
     this.caretakerCommandSeq = commandSeq;
     this.caretakerDoorMode = doorMode;
+    this.caretakerClickDispatch = clickDispatchMode;
+    this.caretakerIsEmergency = isEmergency;
+    this.fpoCoworkerEnabled = fpoCoworkerEnabled;
 
-    if (justEnabledFollow && this.caretakerRig) {
-      this.exitSkyTilt();
-      this.caretakerRig.getWorldPosition(_vec3A);
-      this.lastCaretakerPos.copy(_vec3A);
-      this.hasLastCaretakerPos = true;
-      this.camTargetLook.set(_vec3A.x, 0.85, _vec3A.z);
-      this.camTargetPos.set(_vec3A.x + 1.85, 1.85, _vec3A.z + 2.85);
-      this.camAnimating = true;
-    } else if (!follow) {
-      this.hasLastCaretakerPos = false;
+    if (modeChanged && this.caretakerRig) {
+      this.caretakerRig.setFirstPersonHideHead(resolvedCamMode === 'pov');
+      if (resolvedCamMode === 'shoulder' || resolvedCamMode === 'pov') {
+        this.exitSkyTilt();
+        this.caretakerRig.getWorldPosition(_vec3A);
+        const f = this.caretakerRig.getFacingAngle();
+        this.lastCaretakerPos.copy(_vec3A);
+        this.hasLastCaretakerPos = true;
+        if (resolvedCamMode === 'pov') {
+          this.camTargetPos.set(_vec3A.x + Math.sin(f) * 0.08, _vec3A.y + 1.24, _vec3A.z + Math.cos(f) * 0.08);
+          this.camTargetLook.set(_vec3A.x + Math.sin(f) * 4.2, _vec3A.y + 1.06, _vec3A.z + Math.cos(f) * 4.2);
+        } else {
+          this.camTargetLook.set(_vec3A.x + Math.sin(f) * 1.15, _vec3A.y + 0.96, _vec3A.z + Math.cos(f) * 1.15);
+          this.camTargetPos.set(_vec3A.x - Math.sin(f) * 2.15 + Math.cos(f) * 0.36, _vec3A.y + 1.62, _vec3A.z - Math.cos(f) * 2.15 - Math.sin(f) * 0.36);
+        }
+        this.camAnimating = true;
+      } else {
+        this.hasLastCaretakerPos = false;
+      }
     }
   }
 

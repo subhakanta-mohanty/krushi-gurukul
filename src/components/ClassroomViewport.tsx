@@ -12,6 +12,7 @@ import {
   LiveTelemetrySample,
   PhysicsSnapshot,
   PlantTelemetry,
+  SeasonId,
   SensorNodeTelemetry,
   SimulationState,
   ViewMode,
@@ -25,7 +26,9 @@ import {
 } from '../data/agronomyData';
 import {
   CLIMATE_PROFILES,
+  classifyCropClimateFit,
   classifyVpdStatus,
+  CROP_CLIMATE_ENVELOPES,
   CULTIVATION_PLANS,
   formatSolarClock,
   WEATHER_PARAMS,
@@ -34,6 +37,16 @@ import { ScientificOverlayOptions } from '../simulation/advancedAgronomy';
 import { WarehouseState } from '../simulation/postHarvestPhysics';
 import { BiocontrolState, CameraBookmark } from '../simulation/farmSystemsSuite';
 import { MicroscopeSpecimenId } from './Microscope3DModal';
+import {
+  FleetTelemetrySnapshot,
+  TransportVehicleId,
+} from '../scene/transportVehicles3D';
+
+export interface FleetActionRequest {
+  type: 'dispatch-shuttle' | 'dispatch-reefer' | 'focus';
+  vehicleId?: TransportVehicleId;
+  seq: number;
+}
 
 interface ClassroomViewportProps {
   simState: SimulationState;
@@ -47,8 +60,10 @@ interface ClassroomViewportProps {
   onTogglePlay: () => void;
   onSpeedChange: (speed: 1 | 5 | 20) => void;
   onClimateModeChange: (mode: ClimateMode) => void;
+  onSeasonChange?: (seasonId: SeasonId) => void;
   onWeatherChange: (weatherId: WeatherId) => void;
   onClimateProfileChange: (profileId: ClimateProfileId) => void;
+  onApplyCropOptimalClimate?: () => void;
   onScrubSolarHour: (hour: number) => void;
   onAdvanceDays: (days: number) => void;
   onScrubCropDay: (targetDat: number) => void;
@@ -71,6 +86,13 @@ interface ClassroomViewportProps {
   onCaretakerTaskComplete?: (taskId: Exclude<CaretakerTaskId, 'idle'>) => void;
   onCaretakerManualMove?: () => void;
   onCaretakerFollowToggle?: (next?: boolean) => void;
+  onCaretakerDistanceDelta?: (meters: number) => void;
+  onCaretakerBiosecurityChange?: (sanitized: boolean, atFootbath: boolean) => void;
+  onCaretakerCustomWalkArrive?: (label: string) => void;
+  onCaretakerClickDispatchTask?: (taskId: Exclude<CaretakerTaskId, 'idle'>) => void;
+  onCaretakerClickDispatchPoint?: (label: string) => void;
+  onCaretakerCoworkerStatus?: (status: string) => void;
+  onCaretakerToggleClickDispatch?: () => void;
   cameraFocusRequest?: { preset: CameraPreset; seq: number } | null;
   onSensorChange?: (sensor: SensorNodeTelemetry | null) => void;
   onPlantChange?: (plant: PlantTelemetry | null) => void;
@@ -89,6 +111,9 @@ interface ClassroomViewportProps {
   onToggleShowSensors?: () => void;
   onHarvestLot?: () => void;
   onDispatchOldestLot?: () => void;
+  fleetActionRequest?: FleetActionRequest | null;
+  autoFleet?: boolean;
+  onFleetTelemetry?: (telemetry: FleetTelemetrySnapshot) => void;
 }
 
 const MODE_OPTIONS: Array<{ id: ViewMode; label: string; keyHint: string }> = [
@@ -124,6 +149,11 @@ const CLIMATE_OPTIONS: Array<{ id: ClimateMode; label: string }> = [
   { id: 'night', label: 'Night' },
 ];
 
+const SEASON_OPTIONS: Array<{ id: SeasonId; label: string }> = [
+  { id: 'spring', label: 'Spring' },
+  { id: 'summer', label: 'Summer' },
+  { id: 'winter', label: 'Winter' },
+];
 const WEATHER_OPTIONS: WeatherId[] = ['clear', 'cloudy', 'rain', 'hot-wind'];
 const PROFILE_OPTIONS: ClimateProfileId[] = ['balanced', 'propagation', 'cool-dry'];
 
@@ -141,8 +171,10 @@ export function ClassroomViewport({
   onTogglePlay,
   onSpeedChange,
   onClimateModeChange,
+  onSeasonChange,
   onWeatherChange,
   onClimateProfileChange,
+  onApplyCropOptimalClimate,
   onScrubSolarHour,
   onAdvanceDays,
   onScrubCropDay,
@@ -165,6 +197,13 @@ export function ClassroomViewport({
   onCaretakerTaskComplete,
   onCaretakerManualMove,
   onCaretakerFollowToggle,
+  onCaretakerDistanceDelta,
+  onCaretakerBiosecurityChange,
+  onCaretakerCustomWalkArrive,
+  onCaretakerClickDispatchTask,
+  onCaretakerClickDispatchPoint,
+  onCaretakerCoworkerStatus,
+  onCaretakerToggleClickDispatch,
   cameraFocusRequest,
   onSensorChange,
   onPlantChange,
@@ -183,13 +222,18 @@ export function ClassroomViewport({
   onToggleShowSensors,
   onHarvestLot,
   onDispatchOldestLot,
+  fleetActionRequest,
+  autoFleet = true,
+  onFleetTelemetry,
 }: ClassroomViewportProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<AgriSceneManager | null>(null);
   const onSensorChangeRef = useRef(onSensorChange);
   const onPlantChangeRef = useRef(onPlantChange);
+  const onFleetTelemetryRef = useRef(onFleetTelemetry);
   onSensorChangeRef.current = onSensorChange;
   onPlantChangeRef.current = onPlantChange;
+  onFleetTelemetryRef.current = onFleetTelemetry;
 
   const [selectedSensor, setSelectedSensor] = useState<SensorNodeTelemetry | null>(null);
   const [selectedPlant, setSelectedPlant] = useState<PlantTelemetry | null>(null);
@@ -254,6 +298,9 @@ export function ClassroomViewport({
         onFpoDoorChange: (snapshot) => {
           setFpoDoorSnapshot(snapshot);
         },
+        onFleetTelemetry: (telemetry) => {
+          onFleetTelemetryRef.current?.(telemetry);
+        },
         onHoverHint: (hint) => {
           setHoverHint(hint);
         },
@@ -295,15 +342,34 @@ export function ClassroomViewport({
   const onCaretakerPhaseRef = useRef(onCaretakerPhase);
   const onCaretakerTaskCompleteRef = useRef(onCaretakerTaskComplete);
   const onCaretakerManualMoveRef = useRef(onCaretakerManualMove);
+  const onCaretakerDistanceDeltaRef = useRef(onCaretakerDistanceDelta);
+  const onCaretakerBiosecurityChangeRef = useRef(onCaretakerBiosecurityChange);
+  const onCaretakerCustomWalkArriveRef = useRef(onCaretakerCustomWalkArrive);
+  const onCaretakerClickDispatchTaskRef = useRef(onCaretakerClickDispatchTask);
+  const onCaretakerClickDispatchPointRef = useRef(onCaretakerClickDispatchPoint);
+  const onCaretakerCoworkerStatusRef = useRef(onCaretakerCoworkerStatus);
   onCaretakerPhaseRef.current = onCaretakerPhase;
   onCaretakerTaskCompleteRef.current = onCaretakerTaskComplete;
   onCaretakerManualMoveRef.current = onCaretakerManualMove;
+  onCaretakerDistanceDeltaRef.current = onCaretakerDistanceDelta;
+  onCaretakerBiosecurityChangeRef.current = onCaretakerBiosecurityChange;
+  onCaretakerCustomWalkArriveRef.current = onCaretakerCustomWalkArrive;
+  onCaretakerClickDispatchTaskRef.current = onCaretakerClickDispatchTask;
+  onCaretakerClickDispatchPointRef.current = onCaretakerClickDispatchPoint;
+  onCaretakerCoworkerStatusRef.current = onCaretakerCoworkerStatus;
 
   useEffect(() => {
     sceneRef.current?.setCaretakerCallbacks({
       onPhaseChange: (phase, progress) => onCaretakerPhaseRef.current?.(phase, progress),
       onTaskComplete: (taskId) => onCaretakerTaskCompleteRef.current?.(taskId),
       onManualMove: () => onCaretakerManualMoveRef.current?.(),
+      onDistanceDelta: (meters) => onCaretakerDistanceDeltaRef.current?.(meters),
+      onBiosecurityChange: (sanitized, atFootbath) =>
+        onCaretakerBiosecurityChangeRef.current?.(sanitized, atFootbath),
+      onCustomWalkArrive: (label) => onCaretakerCustomWalkArriveRef.current?.(label),
+      onClickDispatchTask: (taskId) => onCaretakerClickDispatchTaskRef.current?.(taskId),
+      onClickDispatchPoint: (label) => onCaretakerClickDispatchPointRef.current?.(label),
+      onCoworkerStatus: (status) => onCaretakerCoworkerStatusRef.current?.(status),
     });
   }, []);
 
@@ -315,6 +381,10 @@ export function ClassroomViewport({
         caretakerState.followCamera,
         caretakerState.manualCommandSeq,
         caretakerState.doorMode,
+        caretakerState.cameraMode,
+        caretakerState.clickDispatchMode,
+        caretakerState.isEmergency,
+        caretakerState.fpoCoworkerEnabled,
       );
     }
   }, [caretakerState]);
@@ -331,6 +401,22 @@ export function ClassroomViewport({
       sceneRef.current?.setCameraPreset(cameraFocusRequest.preset);
     }
   }, [cameraFocusRequest]);
+
+  useEffect(() => {
+    sceneRef.current?.setAutoFleet(autoFleet);
+  }, [autoFleet]);
+
+  useEffect(() => {
+    if (!fleetActionRequest || !sceneRef.current) return;
+    if (fleetActionRequest.type === 'dispatch-shuttle') {
+      sceneRef.current.dispatchFarmShuttle();
+    } else if (fleetActionRequest.type === 'dispatch-reefer') {
+      sceneRef.current.dispatchReeferTruck();
+    } else if (fleetActionRequest.type === 'focus' && fleetActionRequest.vehicleId) {
+      setActiveCamPreset(null);
+      sceneRef.current.focusVehicle(fleetActionRequest.vehicleId);
+    }
+  }, [fleetActionRequest]);
 
   // Refresh renderer size when returning to the 3D Lab tab or toggling Expanded / Projector layout
   useEffect(() => {
@@ -453,7 +539,15 @@ export function ClassroomViewport({
 
   const isNft = simState.modelId === 'hydroponic-nft';
   const calendar = CULTIVATION_PLANS[simState.modelId];
-  const vpdStatus = classifyVpdStatus(physics.climate.vpdKpa);
+  const cropClimateEnv = CROP_CLIMATE_ENVELOPES[simState.modelId];
+  const cropClimateFit = classifyCropClimateFit(physics.climate, simState.modelId);
+  const seasonLabelShort =
+    simState.seasonId === 'winter'
+      ? 'Winter'
+      : simState.seasonId === 'spring'
+        ? 'Spring'
+        : 'Summer';
+  const vpdStatus = classifyVpdStatus(physics.climate.vpdKpa, simState.modelId);
   const vpdColorClass =
     vpdStatus.tone === 'warn'
       ? 'text-accent'
@@ -802,8 +896,8 @@ export function ClassroomViewport({
               tune
             </span>
             <span>Time &amp; Climate</span>
-            <span className="hidden sm:inline font-mono text-mono-sm opacity-80">
-              · {formatSolarClock(physics.climate.solarHour)}
+            <span className="hidden sm:inline font-mono text-mono-sm opacity-85">
+              · {seasonLabelShort} {formatSolarClock(physics.climate.solarHour)}
             </span>
           </button>
         </div>
@@ -886,8 +980,77 @@ export function ClassroomViewport({
       {/* Collapsible Climate & Growth Timeline Drawer */}
       {showClimateDrawer && (
         <div className="flex flex-col gap-2.5 pt-2.5 pb-2 border-t border-light-outline-variant/80 tabular-nums">
+          {/* Active Crop Climate & Photoperiod Requirement Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-light-outline-variant/50 text-[11px]">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono">
+              <span className="font-label text-light-on-surface font-semibold">
+                {cropClimateEnv.cropShortLabel} Target
+              </span>
+              <span aria-hidden="true" className="text-light-outline-variant">·</span>
+              <span className="text-light-on-surface-variant">
+                {cropClimateEnv.seasonLabel}
+              </span>
+              <span aria-hidden="true" className="text-light-outline-variant">·</span>
+              <span className="text-light-on-surface-variant">
+                Day {cropClimateEnv.dayTempRange[0]}–{cropClimateEnv.dayTempRange[1]}°C / Night{' '}
+                {cropClimateEnv.nightTempRange[0]}–{cropClimateEnv.nightTempRange[1]}°C
+              </span>
+              <span aria-hidden="true" className="text-light-outline-variant">·</span>
+              <span className="text-light-on-surface-variant">
+                {cropClimateEnv.photoperiodHours}h Light ({cropClimateEnv.dliRange[0]}–{cropClimateEnv.dliRange[1]} DLI)
+              </span>
+              <span aria-hidden="true" className="text-light-outline-variant">·</span>
+              <span
+                className={
+                  cropClimateFit.status === 'Stress'
+                    ? 'text-accent'
+                    : cropClimateFit.status === 'Watch'
+                      ? 'text-light-secondary'
+                      : 'text-light-primary'
+                }
+              >
+                {cropClimateFit.summary}
+              </span>
+            </div>
+            {onApplyCropOptimalClimate && (
+              <button
+                type="button"
+                onClick={onApplyCropOptimalClimate}
+                title={cropClimateEnv.rationale}
+                className="ui-btn ui-btn-subtle px-2.5 py-1 text-[11px] whitespace-nowrap shrink-0"
+              >
+                Sync {cropClimateEnv.cropShortLabel} Climate
+              </button>
+            )}
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
+              {onSeasonChange && (
+                <div
+                  role="group"
+                  aria-label="Growing season"
+                  className="ui-segment inline-flex items-center gap-0.5"
+                >
+                  {SEASON_OPTIONS.map((opt) => {
+                    const active = simState.seasonId === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => onSeasonChange(opt.id)}
+                        className={`ui-btn px-2.5 py-1 text-label-sm ${
+                          active ? 'ui-btn-subtle' : 'ui-btn-ghost'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               <div
                 role="group"
                 aria-label="Daylight cycle"
@@ -1407,6 +1570,7 @@ export function ClassroomViewport({
               onToggleGrowLight={onToggleGrowLight}
               onToggleHaf={onToggleHaf}
               onToggleCo2={onToggleCo2}
+              onApplyCropOptimalClimate={onApplyCropOptimalClimate}
               onWarehousePatch={onWarehousePatch}
               onWarehouseAutoSetup={onWarehouseAutoSetup}
               onHarvestLot={onHarvestLot}
@@ -1455,6 +1619,40 @@ export function ClassroomViewport({
               </div>
             </div>
           )}
+
+          {/* Contextual Caretaker POV / 3D Click-Dispatch single-line helper bar */}
+          {activeCamPreset !== 'walkthrough' &&
+            activeCamPreset !== 'warehouse-walk' &&
+            caretakerState &&
+            (caretakerState.cameraMode === 'pov' || caretakerState.clickDispatchMode) && (
+              <div className="pointer-events-none absolute bottom-3 inset-x-0 z-20 flex justify-center px-3">
+                <div className="pointer-events-auto inline-flex items-center gap-2.5 px-3 py-1.5 rounded-md bg-[#0f1613]/92 border border-amber-400/50 shadow-xl">
+                  <span className="font-mono text-[11px] text-light-on-surface whitespace-nowrap">
+                    {caretakerState.cameraMode === 'pov'
+                      ? 'Caretaker First-Person Eye POV · Use WASD in Manual mode or watch Auto rounds'
+                      : '3D Click Dispatch active · Click any bed, sensor board, or floor to send Ramesh'}
+                  </span>
+                  {caretakerState.cameraMode === 'pov' && (
+                    <button
+                      type="button"
+                      onClick={() => onCaretakerFollowToggle?.(false)}
+                      className="ui-btn ui-btn-subtle px-2 py-0.5 text-[10px]"
+                    >
+                      Exit POV
+                    </button>
+                  )}
+                  {caretakerState.clickDispatchMode && (
+                    <button
+                      type="button"
+                      onClick={() => onCaretakerToggleClickDispatch?.()}
+                      className="ui-btn ui-btn-subtle-amber px-2 py-0.5 text-[10px]"
+                    >
+                      Done
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
         </div>
 
         {/* Mobile-Docked Active Inspector (keeps mobile 3D view clear) */}
@@ -1796,17 +1994,25 @@ export function ClassroomViewport({
                   type="button"
                   aria-pressed={caretakerState.followCamera}
                   onClick={() => onCaretakerFollowToggle?.()}
-                  title="Follow polyhouse caretaker Ramesh"
-                  className={`ui-btn px-2.5 py-1 text-label-sm ${
-                    caretakerState.followCamera
-                      ? 'ui-btn-primary'
-                      : 'ui-btn-surface hover:text-light-primary'
+                  title="Cycle Caretaker Ramesh camera: Orbit → Over-Shoulder Follow → First-Person POV"
+                  className={`ui-btn px-2.5 py-1 text-label-sm whitespace-nowrap ${
+                    caretakerState.cameraMode === 'pov'
+                      ? 'ui-btn-amber'
+                      : caretakerState.followCamera
+                        ? 'ui-btn-primary'
+                        : 'ui-btn-surface hover:text-light-primary'
                   }`}
                 >
                   <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
-                    person_pin_circle
+                    {caretakerState.cameraMode === 'pov' ? 'visibility' : 'person_pin_circle'}
                   </span>
-                  <span>Caretaker</span>
+                  <span>
+                    {caretakerState.cameraMode === 'pov'
+                      ? 'Ramesh POV'
+                      : caretakerState.cameraMode === 'shoulder'
+                        ? 'Following'
+                        : 'Caretaker'}
+                  </span>
                 </button>
               )}
               <button

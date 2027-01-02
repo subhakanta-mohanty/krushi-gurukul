@@ -358,6 +358,10 @@ export interface FarmModelPreset {
   defaultMode: ViewMode;
   defaultPulse?: boolean;
   defaultClimateProfile?: ClimateProfileId;
+  defaultSeason?: SeasonId;
+  defaultWeather?: WeatherId;
+  defaultSolarHour?: number;
+  photoperiodLabel?: string;
   growingMediumLabel: string;
   climateSweetSpot: string;
   fertigationSummary: string;

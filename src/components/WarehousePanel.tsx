@@ -9,6 +9,10 @@ import {
   WarehouseState,
 } from '../simulation/postHarvestPhysics';
 import { FarmModelId, PhysicsSnapshot } from '../types/classroom';
+import {
+  FleetTelemetrySnapshot,
+  TransportVehicleId,
+} from '../scene/transportVehicles3D';
 
 interface WarehousePanelProps {
   physics: PhysicsSnapshot;
@@ -27,6 +31,11 @@ interface WarehousePanelProps {
   onAutoSetup: () => void;
   onFocusWarehouse: () => void;
   onFocusLoadingBay?: () => void;
+  fleetTelemetry?: FleetTelemetrySnapshot;
+  onDispatchShuttle?: () => void;
+  onDispatchReefer?: () => void;
+  onToggleAutoFleet?: () => void;
+  onFocusVehicle?: (vehicleId: TransportVehicleId) => void;
 }
 
 const MAX_RACK_SLOTS = 8;
@@ -48,6 +57,11 @@ export function WarehousePanel({
   onAutoSetup,
   onFocusWarehouse,
   onFocusLoadingBay,
+  fleetTelemetry,
+  onDispatchShuttle,
+  onDispatchReefer,
+  onToggleAutoFleet,
+  onFocusVehicle,
 }: WarehousePanelProps) {
   const [ledgerOpen, setLedgerOpen] = useState(false);
 
@@ -217,6 +231,118 @@ export function WarehousePanel({
           <span>{warehouse.hydroCoolerOn ? 'Hydro-Cool Active' : 'Passive Pull-Down'}</span>
         </div>
       </section>
+
+      {/* 1B. Active Transport Fleet & Indoor FPO Forklift Controls */}
+      {fleetTelemetry && (
+        <section className="flex flex-col gap-2 pt-2 border-t border-light-outline-variant">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-label text-label-sm text-light-on-surface-variant">
+              Transport Fleet &amp; FPO Forklift
+            </span>
+            {onToggleAutoFleet && (
+              <button
+                type="button"
+                aria-pressed={fleetTelemetry.autoFleet}
+                onClick={onToggleAutoFleet}
+                className={`ui-btn px-2 py-0.5 text-[10px] whitespace-nowrap ${
+                  fleetTelemetry.autoFleet
+                    ? 'ui-btn-subtle'
+                    : 'ui-btn-surface text-light-on-surface-variant'
+                }`}
+              >
+                Auto Fleet {fleetTelemetry.autoFleet ? 'On' : 'Off'}
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            {/* Indoor FPO Electric Forklift */}
+            <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-sm bg-light-surface-container-low border border-light-outline-variant">
+              <div className="min-w-0">
+                <div className="font-label text-[11px] text-light-on-surface truncate">
+                  FPO 2.5T EV Forklift · {fleetTelemetry.forkliftPalletsMoved} moved
+                </div>
+                <div className="font-mono text-[10px] text-light-primary truncate tabular-nums">
+                  {fleetTelemetry.forkliftStatus}
+                </div>
+              </div>
+              {onFocusVehicle && (
+                <button
+                  type="button"
+                  onClick={() => onFocusVehicle('forklift')}
+                  className="ui-btn ui-btn-surface px-2 py-0.5 text-[10px] text-light-primary shrink-0"
+                >
+                  Follow
+                </button>
+              )}
+            </div>
+
+            {/* Farm-to-FPO Electric Cargo Shuttle */}
+            <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-sm bg-light-surface-container-low border border-light-outline-variant">
+              <div className="min-w-0">
+                <div className="font-label text-[11px] text-light-on-surface truncate">
+                  Farm EV Shuttle · {fleetTelemetry.shuttleTrips} trips
+                </div>
+                <div className="font-mono text-[10px] text-sky-300 truncate tabular-nums">
+                  {fleetTelemetry.shuttleStatus}
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {onDispatchShuttle && (
+                  <button
+                    type="button"
+                    onClick={onDispatchShuttle}
+                    className="ui-btn ui-btn-surface px-1.5 py-0.5 text-[10px] text-light-on-surface hover:text-light-primary"
+                  >
+                    Send
+                  </button>
+                )}
+                {onFocusVehicle && (
+                  <button
+                    type="button"
+                    onClick={() => onFocusVehicle('farm-shuttle')}
+                    className="ui-btn ui-btn-surface px-1.5 py-0.5 text-[10px] text-light-primary"
+                  >
+                    Follow
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Cold-Chain Refrigerated Reefer Truck */}
+            <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-sm bg-light-surface-container-low border border-light-outline-variant">
+              <div className="min-w-0">
+                <div className="font-label text-[11px] text-light-on-surface truncate">
+                  Cold-Chain Reefer · {fleetTelemetry.reeferDispatches} runs
+                </div>
+                <div className="font-mono text-[10px] text-amber-300 truncate tabular-nums">
+                  {fleetTelemetry.reeferStatus}
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {onDispatchReefer && (
+                  <button
+                    type="button"
+                    onClick={onDispatchReefer}
+                    className="ui-btn ui-btn-surface px-1.5 py-0.5 text-[10px] text-light-on-surface hover:text-light-primary"
+                  >
+                    Dispatch
+                  </button>
+                )}
+                {onFocusVehicle && (
+                  <button
+                    type="button"
+                    onClick={() => onFocusVehicle('reefer')}
+                    className="ui-btn ui-btn-surface px-1.5 py-0.5 text-[10px] text-light-primary"
+                  >
+                    Follow
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* 2. Harvest Readiness, Multi-Grade Preview & Live Market Ticker */}
       <section className="flex flex-col gap-2 pt-2 border-t border-light-outline-variant">
